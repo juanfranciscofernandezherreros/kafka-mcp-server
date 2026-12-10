@@ -1,6 +1,7 @@
 """Interactive Windows BAT companion, runs entirely inside the container."""
 import argparse
 import json
+import html
 import re
 import sys
 import uuid
@@ -46,6 +47,37 @@ def prompt(name, spec, required):
             print("Invalid input:", exc)
 
 
+def dashboard(result):
+    rows = result.get("topics", [])
+    good = [r for r in rows if r.get("status") == "success"]
+    max_count = max([r["estimated_messages"] for r in good] + [1])
+    table = []
+    for r in rows:
+        name = html.escape(r["topic"])
+        count = r.get("estimated_messages")
+        if count is None:
+            table.append(f"<tr><td>{name}</td><td>N/A</td><td>{html.escape(r.get('message', 'Unavailable'))}</td></tr>")
+        else:
+            width = 100 * count / max_count
+            table.append(f"<tr><td>{name}</td><td>{count:,}</td><td><div class='bar' style='width:{width:.2f}%'></div></td></tr>")
+    status = html.escape(result.get("status", "unknown"))
+    total = result.get("estimated_messages")
+    summary = f"Estimated messages: {total:,}" if total is not None else f"Partial known subtotal: {result.get('known_subtotal', 0):,}"
+    doc = ("<!doctype html><meta charset='utf-8'><title>Kafka MCP dashboard</title>"
+           "<style>body{font:16px system-ui;margin:32px;color:#17233b;background:#f8fafc}"
+           "table{border-collapse:collapse;width:100%;background:white}td,th{padding:10px;border-bottom:1px solid #dce3ed;text-align:left}"
+           ".bar{height:16px;background:#3575a8;border-radius:4px}td:last-child{width:45%}</style>"
+           "<h1>Kafka MCP dashboard</h1>"
+           f"<p>Status: {status} | Topics counted: {len(good)}/{len(rows)} | {summary}</p>"
+           "<p>Offset-range estimates, not exact message counts. Snapshot is not simultaneous.</p>"
+           "<table><thead><tr><th>Topic</th><th>Estimated messages</th><th>Relative count / error</th></tr></thead><tbody>"
+           + "".join(table) + "</tbody></table>")
+    name = "dashboard-" + datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8] + ".html"
+    with (Path("/app/exports") / name).open("x", encoding="utf-8") as f:
+        f.write(doc)
+    return "exports/" + name
+
+
 def run(tool, tools):
     if tool not in tools:
         raise RuntimeError("Tool not available: " + tool)
@@ -77,6 +109,8 @@ def run(tool, tools):
         with (directory / name).open("x", encoding="utf-8", newline="") as output:
             output.write(result.pop("export"))
         result["local_file"] = "exports/" + name
+    if tool == "kafka_monitor" and "topics" in result:
+        result["local_dashboard"] = dashboard(result)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if response.get("isError") or result.get("status") != "success":
         return 1

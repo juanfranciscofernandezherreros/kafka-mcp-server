@@ -1,79 +1,68 @@
 # Listar todos los topics del Kafka corporativo mediante MCP
 
-Esta guía utiliza el Kafka REST Proxy que has indicado, no el broker Kafka local. El MCP realiza una petición HTTP GET al endpoint de topics y devuelve todos los nombres que la API permite consultar, ordenados y sin duplicados. No crea ni elimina topics, no publica mensajes y no necesita Schema Registry para esta operación.
+Solo necesitas Docker Desktop, Docker Compose y PowerShell o CMD. No se utiliza npx, npm, Inspector, pip ni Python instalado en Windows. El modo REST no construye imágenes ni instala paquetes. Es de solo lectura.
 
-**IMPORTANTE: esta prueba se realiza únicamente con Docker Desktop, Docker Compose y PowerShell (o CMD). NO ejecutar npx, npm ni MCP Inspector. No instalar Node.js ni Python en Windows, ni cambiar las directivas de ejecución. Python ya está instalado dentro del contenedor.**
+## 1. Configuración
 
-## 1. Configuración local (Windows)
-
-Actualiza tu repositorio:
+Desde la raíz del repositorio:
 
 ```powershell
 git pull
 ```
 
-Crea o edita el fichero .env en la raíz (junto a docker-compose.yml). Si ya tienes PIP_TRUSTED_HOST u otras variables, consérvalas. El fichero .env está ignorado por Git.
+En el fichero local .env (junto a docker-compose.rest.yml), configura la URL completa de tu REST Proxy, incluyendo /topics:
 
 ```dotenv
 KAFKA_REST_TOPICS_URL=https://TU-REST-PROXY-CORPORATIVO/topics
 KAFKA_REST_IGNORE_SSL=false
 ```
 
-Sustituye el valor de KAFKA_REST_TOPICS_URL por la URL completa que habías indicado en rest.proxy.url, incluyendo /topics. No añadas /topics por segunda vez. Las direcciones corporativas no se incluyen en esta versión del documento porque el repositorio es público; las versiones antiguas todavía pueden contenerlas.
+Utiliza la URL corporativa original que tenías en rest.proxy.url. No la publiques en Git. No necesitas Schema Registry para listar topics.
 
-La configuración anterior del fichero se corresponde con:
+Si no puedes instalar certificados y tu organización permite expresamente desactivar su verificación para este endpoint, configura KAFKA_REST_IGNORE_SSL=true. Esto reduce la seguridad TLS. Conéctate a la VPN o red autorizada. El MCP local utiliza HTTP, no certificados.
 
-| Propiedad original | Configuración nueva |
-| --- | --- |
-| rest.proxy.url | KAFKA_REST_TOPICS_URL |
-| ignore.ssl | KAFKA_REST_IGNORE_SSL |
-| schema.registry.url | No se necesita para listar topics |
-| schema.url.prefix | No se necesita para listar topics |
+## 2. Arrancar el MCP
 
-Por defecto se verifica el certificado HTTPS del REST Proxy. Si no puedes instalar certificados y tu organización permite expresamente desactivar la verificación, cambia KAFKA_REST_IGNORE_SSL a true en el .env. Esto reduce la seguridad de la conexión; no es necesario para MCP local. PIP_TRUSTED_HOST es una variable distinta, usada solamente durante la instalación de paquetes Python. No publiques tu .env ni credenciales.
-
-Conéctate a la red corporativa o VPN autorizada si el endpoint lo requiere. No se ha configurado autenticación adicional (tokens, SSO, mTLS), ya que no se han proporcionado esos requisitos. Si el proxy responde 401/403, consulta la configuración de acceso autorizada.
-
-## 2. Arrancar solo el MCP REST
-
-Si el MCP local anterior está funcionando en el puerto 8888, detén únicamente ese servicio:
+Si el servicio local antiguo ocupa el puerto 8888, detenlo:
 
 ```powershell
 docker-compose stop kafka-mcp
 ```
 
-Arranca el nuevo modo con un proyecto Compose independiente:
+Arranca el nuevo modo REST (sin build ni pip):
 
 ```powershell
-docker-compose -p kafka-rest -f docker-compose.rest.yml up -d --build
+docker-compose -p kafka-rest -f docker-compose.rest.yml up -d --force-recreate
 docker-compose -p kafka-rest -f docker-compose.rest.yml ps
 ```
 
-Se levanta únicamente kafka-mcp. No se necesita un broker local ni acceder al puerto 9092. El endpoint MCP es http://localhost:8888/mcp. Los puertos se publican solo en loopback. En Compose v2 puedes usar docker compose en lugar de docker-compose.
+Si usas Compose v2, puedes reemplazar docker-compose por docker compose. El contenedor debe aparecer en ejecución y healthy. No se arranca ningún broker local. El servidor escucha en http://localhost:8888/mcp.
 
-Si el build falla por SSL al descargar dependencias, consulta [Build troubleshooting](README.md#build-troubleshooting). La variable KAFKA_REST_IGNORE_SSL solo afecta a las consultas del REST Proxy, no a pip.
+Si Docker falla al descargar la imagen base por SSL, usa una imagen Python 3.11 ya disponible y autorizada (consulta docker images), o solicita el acceso al registro aprobado. Puedes indicar su nombre exacto con KAFKA_REST_PYTHON_IMAGE en .env. Esto es independiente de los certificados del REST Proxy. No hay descargas de paquetes Python en este modo.
 
-## 3. Obtener todos los topics mediante MCP
+## 3. Listar todos los topics
 
-Este es el comando principal de la prueba. Se ejecuta directamente en PowerShell, desde la raíz del repositorio. No requiere instalar ni ejecutar ningún programa adicional en Windows. El script utiliza el Python del contenedor y llama al MCP real por HTTP.
+Ejecuta estos dos comandos directamente en PowerShell o CMD. No copies archivos, no uses tuberías, no necesitas instalar nada. El script ya está montado en /app/list_rest_topics.py.
 
-PowerShell:
+Primero comprueba que MCP funciona sin llamar al Kafka corporativo:
 
 ```powershell
-Get-Content -Raw .\scripts\list_rest_topics.py | docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp python -
-$LASTEXITCODE
+docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp python /app/list_rest_topics.py --tools-only
 ```
 
-CMD:
+Resultado esperado:
 
-```cmd
-docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp python - < scripts\list_rest_topics.py
-echo %ERRORLEVEL%
+```text
+PASS: MCP is running; kafka_list_topics is available
 ```
 
-El script abre una sesión MCP Streamable HTTP, descubre la herramienta kafka_list_topics y la invoca con argumentos vacíos. Imprime todos los nombres recibidos, sin límite de resultados impuesto por el cliente, y su cantidad total.
+Si funciona, solicita todos los topics reales:
 
-Ejemplo ficticio de salida esperada:
+```powershell
+docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp python /app/list_rest_topics.py
+```
+
+Ejemplo ficticio de respuesta:
 
 ```text
 Total topics: 3
@@ -83,26 +72,9 @@ payments
 PASS: kafka_list_topics via REST Proxy
 ```
 
-El código de salida debe ser 0. Si la API devuelve una lista vacía correctamente, el total será 0. Si la API falla, el script termina con error en lugar de presentar una lista vacía como resultado válido.
+El cliente inicializa MCP por HTTP, descubre la herramienta kafka_list_topics y la ejecuta. El servidor realiza GET al REST Proxy corporativo y devuelve todos los topics visibles con tus permisos, ordenados y sin duplicados. No crea ni elimina nada.
 
-Para guardar el resultado en Windows:
-
-```powershell
-Get-Content -Raw .\scripts\list_rest_topics.py | docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp python - | Tee-Object -FilePath topics.txt
-```
-
-Mantén el fichero topics.txt en local; puede contener información interna.
-
-## 4. Prueba manual opcional desde Docker (sin Inspector)
-
-```powershell
-docker-compose -p kafka-rest -f docker-compose.rest.yml cp scripts/manual_mcp.py kafka-mcp:/tmp/manual_mcp.py
-docker-compose -p kafka-rest -f docker-compose.rest.yml exec kafka-mcp python /tmp/manual_mcp.py
-```
-
-Escribe kafka_list_topics, pulsa Enter y después introduce {}. La respuesta será JSON con status, count y topics. Escribe exit para salir.
-
-## 5. Diagnóstico
+## 4. Si falla el punto 3
 
 ```powershell
 docker-compose -p kafka-rest -f docker-compose.rest.yml logs --tail=100 kafka-mcp
@@ -110,28 +82,23 @@ docker-compose -p kafka-rest -f docker-compose.rest.yml logs --tail=100 kafka-mc
 
 | Error | Qué revisar |
 | --- | --- |
-| KAFKA_REST_TOPICS_URL not set | Nombre y contenido del .env. |
-| Connection refused / timeout | Acceso desde Docker Desktop, VPN, DNS y proxy corporativos. |
-| CERTIFICATE_VERIFY_FAILED | Confianza TLS del REST Proxy; consulta la política corporativa antes de activar la excepción SSL. |
-| HTTP 401 / 403 | Permisos o autenticación requeridos por el REST Proxy. |
-| HTTP 404 | Comprueba que has usado la URL completa del endpoint /topics. |
-| Unexpected topics response | El servidor no devolvió el JSON esperado del REST Proxy. |
-| Not the read-only REST MCP | Comprueba que estás usando docker-compose.rest.yml y no el MCP del broker local. |
+| No such file /app/list_rest_topics.py | Ejecuta git pull y repite el paso 2 con --force-recreate. |
+| ModuleNotFoundError: mcp | Estás ejecutando la versión anterior; actualiza y recrea el contenedor REST. La nueva no importa el SDK. |
+| Connection refused | Comprueba ps y los logs del contenedor. |
+| SSL: CERTIFICATE_VERIFY_FAILED en la consulta | Comprueba la configuración de confianza del REST Proxy. La excepción KAFKA_REST_IGNORE_SSL=true solo puede usarse si está autorizada; recrea el contenedor tras cambiar .env. |
+| HTTP 401 / 403 | El proxy puede requerir autenticación o permisos. |
+| HTTP 404 | Revisa la URL completa, incluido /topics. |
+| DNS / timeout | Comprueba la VPN, DNS y acceso desde Docker Desktop. |
+| Unexpected topics response | El endpoint no devuelve el JSON esperado del REST Proxy. |
 
-El adaptador admite el array de nombres de REST Proxy v2 y el formato de objetos de v3 con paginación del mismo origen. Ante una respuesta no reconocida, un límite técnico o una página fallida, devuelve un error y no simula un listado completo. Solo puede listar los topics visibles con tus permisos. No consulta Schema Registry.
+Si --tools-only funciona y el listado falla, MCP está arrancado y el problema está en la consulta al REST Proxy o su respuesta. Conserva el error exacto (sin credenciales ni datos sensibles).
 
-## 6. Detener o volver al Kafka local
+## 5. Detener
 
 ```powershell
 docker-compose -p kafka-rest -f docker-compose.rest.yml down
 ```
 
-Para volver al broker local:
+El broker local y sus pruebas están documentados en [TESTING.md](TESTING.md). No ejecutes esas pruebas de creación o eliminación contra el clúster corporativo.
 
-```powershell
-docker-compose up -d
-```
-
-Las pruebas de creación, publicación, búsqueda y eliminación del broker local siguen documentadas en [TESTING.md](TESTING.md). No las ejecutes contra el clúster corporativo.
-
-La conexión real con la infraestructura corporativa debe comprobarse desde tu equipo. Los resultados de ejemplo no corresponden a una consulta ejecutada contra tu clúster.
+Esta implementación utiliza un subconjunto de MCP Streamable HTTP en modo JSON sin sesiones, para la herramienta de listado. Los ejemplos de topics no son datos reales. La conexión corporativa debe validarse desde tu red.

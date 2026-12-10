@@ -52,7 +52,60 @@ El BAT realiza automáticamente:
 
 El MCP permanece en ejecución en http://localhost:8888/mcp. Es de solo lectura y solo realiza GET al REST Proxy corporativo; no crea, elimina ni modifica topics.
 
-## 3. Resultado esperado
+## 3. Contar mensajes de todos los topics (nuevo BAT)
+
+Conserva el mismo .env y el mismo modo SSL que ya funciona. Desde PowerShell:
+
+```powershell
+git pull
+.\contar_mensajes.bat
+```
+
+Si tienes autorizada la excepción SSL y la utilizabas en el listado anterior:
+
+```powershell
+.\contar_mensajes.bat --ignore-ssl
+```
+
+Es equivalente a .\listar_topics.bat --count --ignore-ssl. El BAT arranca el mismo MCP REST, conserva el diagnóstico Java y consulta los topics uno por uno, mostrando el avance sin esperar al resultado global. No se instala nada, no se construye ninguna imagen y no se cambia la configuración de red. El listado antiguo sigue funcionando sin --count.
+
+Ejemplo ficticio:
+
+```text
+Total topics: 3
+TOPIC | PARTITIONS | ESTIMATED MESSAGES
+customers | 2 | 100
+orders | 3 | 1500
+payments | 1 | 0
+Counted topics: 3/3
+Total estimated messages: 1600
+PASS: Kafka offset counts via MCP
+```
+
+Para consultar un solo topic y mostrar sus particiones con el MCP ya arrancado:
+
+```powershell
+docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp python /app/list_rest_topics.py --topic orders
+```
+
+Herramientas MCP:
+
+| Herramienta | Argumentos | Resultado |
+| --- | --- | --- |
+| kafka_list_topics | {} | Todos los nombres visibles |
+| kafka_count_messages | {"topic":"orders"} | Estimación total y detalle de offsets |
+| kafka_get_topic_partitions | {"topic":"orders"} | Particiones, offsets y estimación |
+| kafka_count_all_topics | {} | Estimaciones de todos los topics, con resultados parciales explícitos |
+
+Se utiliza exclusivamente GET de REST Proxy v2: /topics/{topic}/partitions y /topics/{topic}/partitions/{partition}/offsets. Referencia: [Confluent REST Proxy API v2](https://docs.confluent.io/platform/current/kafka-rest/api.html). No se crea un consumidor ni se lee el contenido de mensajes, no se consultan esquemas ni se escriben datos.
+
+La estimación es la suma de end_offset - beginning_offset de cada partición, no el total histórico publicado ni necesariamente el número exacto de registros retenidos. La compactación, las transacciones y los huecos entre offsets pueden producir diferencias; tampoco es una instantánea simultánea.
+
+Si algún endpoint no existe, está prohibido (403/404), devuelve datos inválidos o no responde, se muestra N/A para ese topic y se continúa con los demás. En ese caso se muestra un subtotal conocido, nunca un total global ficticio, y el BAT termina con código 1. Un topic vacío correctamente medido devuelve 0. Se utiliza un presupuesto aproximado de 90 segundos por topic; la herramienta de lote MCP tiene 90 segundos para todo el lote y puede devolver status partial. El BAT consulta individualmente para evitar ese límite global. Los tiempos de red pueden superar el presupuesto.
+
+El REST Proxy debe permitir los endpoints de particiones y offsets v2. Haber listado los topics no demuestra que esas rutas estén habilitadas. Si no lo están, se necesita acceso autorizado a esos endpoints o una alternativa de administración Kafka.
+
+## 4. Resultado esperado del listado sin recuento
 
 Ejemplo ficticio:
 
@@ -75,7 +128,7 @@ $LASTEXITCODE
 
 0 indica éxito; 1 indica fallo; 2 indica argumentos incorrectos. Un resultado válido puede contener cero topics. El BAT no imprime SUCCESS si falla la consulta.
 
-## 4. Si aparece un error
+## 5. Si aparece un error
 
 El error de la prueba anterior era SSL: CERTIFICATE_VERIFY_FAILED / self-signed certificate después de que MCP mostrase PASS. Esto confirma que el MCP arrancó y que falló la validación del certificado del REST Proxy.
 
@@ -123,15 +176,15 @@ Con el MCP arrancado por el BAT, ejecuta:
 docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp python /app/scripts/test_rest_compat.py
 ```
 
-Comprueba el GET y la cabecera Accept, la normalización de /topics, los códigos HTTP, la paginación y la configuración del contexto SSL mediante un servidor HTTP local simulado. No consulta el Kafka corporativo ni instala paquetes.
+Comprueba el GET y la cabecera Accept, la normalización de /topics, los códigos HTTP, la paginación la configuración del contexto SSL, el recuento por particiones, los offsets inválidos y los totales parciales mediante un servidor HTTP local simulado. No consulta el Kafka corporativo ni instala paquetes.
 
-## 5. Detener el MCP
+## 6. Detener el MCP
 
 ```powershell
 docker-compose -p kafka-rest -f docker-compose.rest.yml down
 ```
 
-## 6. Otros archivos y modo local de desarrollo
+## 7. Otros archivos y modo local de desarrollo
 
 El modo REST usa docker-compose.rest.yml, rest_server.py y scripts/list_rest_topics.py. No depende del SDK MCP ni instala paquetes; implementa un subconjunto de Streamable HTTP en modo JSON sin sesiones.
 
@@ -146,4 +199,4 @@ La prueba local crea y elimina un topic temporal y verifica la búsqueda por cla
 
 El modo local puede requerir una descarga de dependencias para construir su imagen; no es necesaria para el BAT REST. Mantén los puertos locales y no publiques credenciales.
 
-**Estado:** el BAT y la guía están preparados; falta validar la ejecución en Windows y la conexión real desde la red corporativa. Los nombres de ejemplo no corresponden a topics consultados.
+**Estado:** el usuario ha confirmado el listado de topics. El nuevo recuento y su BAT necesitan validarse desde la red corporativa con los endpoints de offsets. Los nombres de ejemplo no corresponden a topics consultados.

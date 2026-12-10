@@ -52,7 +52,7 @@ async def kafka_lifespan(server: FastMCP) -> AsyncIterator[KafkaContext]:
 mcp = FastMCP(
     "Kafka MCP Server", lifespan=kafka_lifespan,
     host=os.environ.get("MCP_HOST", "127.0.0.1"),
-    port=int(os.environ.get("MCP_PORT", "8000")),
+    port=int(os.environ.get("MCP_PORT", "8888")),
 )
 
 

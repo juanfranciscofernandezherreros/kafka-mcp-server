@@ -3,8 +3,10 @@ import json
 import logging
 import os
 import ssl
+import re
+import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -40,10 +42,8 @@ def topics_endpoint(url):
     return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, ""))
 
 
-def fetch_topics(url, ignore_ssl=False, proxy_mode="environment"):
-    """GET with devtools-kafka media types and explicit TLS policy."""
-    url = topics_endpoint(url)
-    base_origin = origin(url)
+def rest_opener(ignore_ssl=False, proxy_mode="environment"):
+    """Reuse the working devtools-kafka-compatible HTTP/TLS configuration."""
     if proxy_mode not in ("environment", "direct"):
         raise ValueError("KAFKA_REST_PROXY_MODE must be environment or direct")
     if ignore_ssl:
@@ -57,7 +57,29 @@ def fetch_topics(url, ignore_ssl=False, proxy_mode="environment"):
     # Java's HttpClient uses its default ProxySelector; Python normally honors
     # environment proxy settings. Allow explicit direct routing when approved.
     proxy = ProxyHandler({}) if proxy_mode == "direct" else ProxyHandler()
-    opener = build_opener(proxy, NoRedirect(), HTTPSHandler(context=context))
+    return build_opener(proxy, NoRedirect(), HTTPSHandler(context=context))
+
+def get_json(opener, url, deadline=None):
+    timeout = 30
+    if deadline is not None:
+        timeout = min(timeout, deadline - time.monotonic())
+        if timeout <= 0:
+            raise TimeoutError("Offset query time budget exceeded")
+    req = Request(url, headers={"Accept": ACCEPT_HEADER}, method="GET")
+    with opener.open(req, timeout=timeout) as response:
+        if response.status != 200:
+            raise ValueError(f"REST Proxy HTTP {response.status}: expected 200")
+        raw = response.read(16 * 1024 * 1024 + 1)
+    if len(raw) > 16 * 1024 * 1024:
+        raise ValueError("REST response exceeds 16 MiB")
+    return json.loads(raw)
+
+
+def fetch_topics(url, ignore_ssl=False, proxy_mode="environment", deadline=None):
+    """GET with devtools-kafka media types and explicit TLS policy."""
+    url = topics_endpoint(url)
+    base_origin = origin(url)
+    opener = rest_opener(ignore_ssl, proxy_mode)
     logger.info("REST topics request: GET /topics; TLS verify=%s; proxy mode=%s",
                 not ignore_ssl, proxy_mode)
     seen = set()
@@ -69,16 +91,7 @@ def fetch_topics(url, ignore_ssl=False, proxy_mode="environment"):
         if origin(current) != base_origin:
             raise ValueError("Pagination changed origin; refusing request")
         seen.add(current)
-        req = Request(current, headers={
-            "Accept": ACCEPT_HEADER
-        }, method="GET")
-        with opener.open(req, timeout=30) as response:
-            if response.status != 200:
-                raise ValueError(f"REST Proxy HTTP {response.status}: expected 200")
-            raw = response.read(16 * 1024 * 1024 + 1)
-        if len(raw) > 16 * 1024 * 1024:
-            raise ValueError("Topics response exceeds 16 MiB")
-        data = json.loads(raw)
+        data = get_json(opener, current, deadline)
         if isinstance(data, list):
             rows, next_page = data, None
         elif isinstance(data, dict) and isinstance(data.get("data"), list):
@@ -125,6 +138,100 @@ def kafka_list_topics() -> str:
     return json.dumps({"status": "error", "message": error}, ensure_ascii=False)
 
 
+
+def rest_config():
+    url = topics_endpoint(os.getenv("KAFKA_REST_TOPICS_URL", "").strip())
+    flag = os.getenv("KAFKA_REST_IGNORE_SSL", "false").strip().lower()
+    if flag not in ("true", "false"):
+        raise ValueError("KAFKA_REST_IGNORE_SSL must be true or false")
+    return url, flag == "true", os.getenv("KAFKA_REST_PROXY_MODE", "environment").strip().lower()
+
+
+def child_url(base, *segments):
+    p = urlsplit(base)
+    path = p.path.rstrip("/") + "/" + "/".join(quote(str(v), safe="") for v in segments)
+    return urlunsplit((p.scheme, p.netloc, path, p.query, ""))
+
+
+def describe_error(exc):
+    if isinstance(exc, HTTPError):
+        return f"REST Proxy HTTP {exc.code}: {exc.reason}"
+    if isinstance(exc, URLError):
+        return f"REST Proxy connection error: {exc.reason}"
+    return str(exc)
+
+
+def topic_offsets(url, opener, topic, deadline):
+    if not isinstance(topic, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,249}", topic) or topic in (".", ".."):
+        raise ValueError("Invalid Kafka topic name")
+    endpoint = child_url(url, topic, "partitions")
+    try:
+        partitions = get_json(opener, endpoint, deadline)
+    except (ValueError, OSError) as exc:
+        raise ValueError("Partition listing: " + describe_error(exc)) from exc
+    if not isinstance(partitions, list) or not partitions:
+        raise ValueError("Expected a non-empty REST v2 partition array")
+    ids = []
+    for p in partitions:
+        n = p.get("partition") if isinstance(p, dict) else None
+        if type(n) is not int or n < 0 or n in ids:
+            raise ValueError("Invalid or duplicate partition ID")
+        ids.append(n)
+    result = []
+    for n in sorted(ids):
+        try:
+            offsets = get_json(opener, child_url(endpoint, n, "offsets"), deadline)
+            if not isinstance(offsets, dict):
+                raise ValueError("Expected offsets object")
+            begin, end = offsets.get("beginning_offset"), offsets.get("end_offset")
+            if type(begin) is not int or type(end) is not int or not 0 <= begin <= end:
+                raise ValueError("Invalid beginning_offset/end_offset")
+            result.append({"partition": n, "beginning_offset": begin,
+                           "end_offset": end, "estimated_messages": end - begin})
+        except (ValueError, OSError) as exc:
+            raise ValueError(f"Partition {n} offsets: " + describe_error(exc)) from exc
+    return {"status": "success", "topic": topic, "partition_count": len(result),
+            "estimated_messages": sum(p["estimated_messages"] for p in result),
+            "partitions": result, "method": "end_offset - beginning_offset"}
+
+
+def count_topic(topic):
+    try:
+        url, ignore_ssl, proxy_mode = rest_config()
+        return topic_offsets(url, rest_opener(ignore_ssl, proxy_mode), topic, time.monotonic() + 90)
+    except (ValueError, OSError) as exc:
+        return {"status": "error", "topic": topic, "estimated_messages": None,
+                "message": describe_error(exc)}
+
+
+def count_all_topics():
+    # Bound one MCP invocation; the CLI counts topics individually for larger clusters.
+    deadline = time.monotonic() + 90
+    try:
+        url, ignore_ssl, proxy_mode = rest_config()
+        topics = fetch_topics(url, ignore_ssl, proxy_mode, deadline)
+        opener = rest_opener(ignore_ssl, proxy_mode)
+    except (ValueError, OSError) as exc:
+        return {"status": "error", "message": describe_error(exc)}
+    rows = []
+    for topic in topics:
+        try:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Batch time budget exceeded; use individual topic queries")
+            row = topic_offsets(url, opener, topic, deadline)
+            row.pop("partitions")
+        except (ValueError, OSError) as exc:
+            row = {"status": "error", "topic": topic, "estimated_messages": None,
+                   "message": describe_error(exc)}
+        rows.append(row)
+    ok = [r for r in rows if r["status"] == "success"]
+    subtotal = sum(r["estimated_messages"] for r in ok)
+    return {"status": "success" if len(ok) == len(rows) else "partial",
+            "topic_count": len(rows), "counted_topics": len(ok),
+            "estimated_messages": subtotal if len(ok) == len(rows) else None,
+            "known_subtotal": subtotal, "topics": rows}
+
+
 # Minimal stateless MCP Streamable HTTP transport (JSON response mode).
 # No pip packages are needed for this read-only endpoint.
 PROTOCOL = "2025-03-26"
@@ -134,6 +241,19 @@ TOOL = {
     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     "annotations": {"readOnlyHint": True, "destructiveHint": False},
 }
+
+TOPIC_ARGUMENT = {"type": "object", "properties": {"topic": {"type": "string"}},
+                  "required": ["topic"], "additionalProperties": False}
+TOOLS = [TOOL] + [
+    {"name": name, "description": description, "inputSchema": schema,
+     "annotations": {"readOnlyHint": True, "destructiveHint": False}}
+    for name, description, schema in [
+        ("kafka_count_messages", "Estimate retained messages of one topic using REST v2 offset ranges.", TOPIC_ARGUMENT),
+        ("kafka_get_topic_partitions", "Get partition IDs and beginning/end offsets for one topic.", TOPIC_ARGUMENT),
+        ("kafka_count_all_topics", "Estimate retained messages of visible topics; bounded batch, explicit partial results.", TOOL["inputSchema"]),
+    ]
+]
+TOOL_NAMES = {tool["name"] for tool in TOOLS}
 
 
 class MCPHandler(BaseHTTPRequestHandler):
@@ -212,16 +332,27 @@ class MCPHandler(BaseHTTPRequestHandler):
         elif method == "ping":
             result = {}
         elif method == "tools/list":
-            result = {"tools": [TOOL]}
+            result = {"tools": TOOLS}
         elif method == "tools/call":
-            if not isinstance(params, dict) or params.get("name") != TOOL["name"]:
+            name = params.get("name") if isinstance(params, dict) else None
+            args = params.get("arguments", {}) if isinstance(params, dict) else None
+            if not isinstance(name, str) or name not in TOOL_NAMES:
                 error = {"code": -32602, "message": "Unknown tool"}
-            elif params.get("arguments", {}) != {}:
+            elif name in ("kafka_list_topics", "kafka_count_all_topics") and args != {}:
                 error = {"code": -32602, "message": "This tool takes no arguments"}
+            elif name in ("kafka_count_messages", "kafka_get_topic_partitions") and (
+                    not isinstance(args, dict) or set(args) != {"topic"} or
+                    not isinstance(args["topic"], str)):
+                error = {"code": -32602, "message": "A topic string is required"}
             else:
-                value = kafka_list_topics()
+                if name == "kafka_list_topics":
+                    value = kafka_list_topics()
+                elif name == "kafka_count_all_topics":
+                    value = json.dumps(count_all_topics(), ensure_ascii=False)
+                else:
+                    value = json.dumps(count_topic(args["topic"]), ensure_ascii=False)
                 result = {"content": [{"type": "text", "text": value}],
-                          "isError": json.loads(value).get("status") != "success"}
+                          "isError": json.loads(value).get("status") == "error"}
         else:
             error = {"code": -32601, "message": "Method not found"}
         response = {"jsonrpc": "2.0", "id": request["id"]}

@@ -12,7 +12,7 @@ from urllib.request import Request
 
 V2 = "application/vnd.kafka.v2+json"
 AVRO = "application/vnd.kafka.avro.v2+json"
-REGISTRY = "application/vnd.schemaregistry.v1+json"
+REGISTRY = "application/json"  # Same Accept header as devtools-kafka
 MISSING = object()
 NOTE = "Bounded scan; no match is not proof of absence. No application offsets are committed."
 
@@ -43,7 +43,10 @@ def build_tools(core):
             data = response.read(8 * 1024 * 1024 + 1)
         if len(data) > 8 * 1024 * 1024:
             raise ValueError("Response exceeds 8 MiB")
-        return json.loads(data) if data else None
+        try:
+            return json.loads(data) if data else None
+        except (ValueError, UnicodeError) as exc:
+            raise ValueError("HTTP response is not valid JSON; check service endpoint and media type") from exc
 
     def transport():
         url, ignore, proxy = core.rest_config()
@@ -118,6 +121,7 @@ def build_tools(core):
         reason = "offset_range_end"
         error = None
         missing_timestamp = False
+        stage = "create_consumer"
         try:
             # Even if the create response is lost, attempt cleanup of this unique instance.
             created = True
@@ -140,11 +144,14 @@ def build_tools(core):
             # REST consumers are pinned to a proxy instance. If ingress lacks
             # affinity, calls can fail; report it, do not redirect to internal hosts.
             assignment = [{"topic": topic, "partition": p} for p in starts if p not in reached]
+            stage = "assign_partitions"
             request(opener, core.child_url(consumer, "assignment"), "POST",
                     {"partitions": assignment}, deadline=deadline)
+            stage = "seek_offsets"
             request(opener, core.child_url(consumer, "positions"), "POST",
                     {"offsets": [dict(x, offset=starts[x["partition"]]) for x in assignment]},
                     deadline=deadline)
+            stage = "read_records"
             media = "application/vnd.kafka." + format + ".v2+json"
             while len(reached) < len(starts):
                 if time.monotonic() >= deadline:
@@ -201,7 +208,11 @@ def build_tools(core):
             if mode == "latest":
                 records.sort(key=record_order, reverse=True)
         except (ValueError, OSError, TypeError, KeyError) as exc:
-            error = core.describe_error(exc)
+            error = stage + ": " + core.describe_error(exc)
+            if "40403" in error:
+                error += "; consumer instance not found; check REST Proxy ingress affinity"
+            if "406" in error or "415" in error or "422" in error:
+                error += "; check record serialization and supported REST media types"
         finally:
             if created:
                 try:
@@ -336,6 +347,8 @@ def build_tools(core):
     def registry():
         _, ignore, proxy = core.rest_config()
         url = os.getenv("KAFKA_SCHEMA_REGISTRY_URL", "").strip()
+        if not url:
+            raise ValueError("Missing KAFKA_SCHEMA_REGISTRY_URL in local .env; use the URL from devtools-kafka and recreate the container")
         core.origin(url)
         p = urlsplit(url)
         path = p.path.rstrip("/")
@@ -491,6 +504,8 @@ def build_tools(core):
 
     def admin(*segments):
         base = os.getenv("KAFKA_ADMIN_CLUSTER_URL", "").strip()
+        if not base:
+            raise ValueError("Missing KAFKA_ADMIN_CLUSTER_URL in local .env; REST v3 requires a real cluster resource URL")
         core.origin(base)
         _, ignore, proxy = core.rest_config()
         op = core.rest_opener(ignore, proxy)
@@ -548,12 +563,106 @@ def build_tools(core):
         result["record_count"] = len(rows)
         return result
 
+
+    def diagnose(topic=None):
+        """Read-only endpoint probes; no consumers or records are created/read."""
+        from urllib.error import HTTPError, URLError
+        checks = []
+        def check(name, method, fn):
+            try:
+                value = fn()
+                row = {"check": name, "method": method, "status": "success"}
+                if value is not None:
+                    row["detail"] = value
+            except (ValueError, OSError, TypeError, KeyError) as exc:
+                row = {"check": name, "method": method, "status": "error",
+                       "message": core.describe_error(exc)}
+            checks.append(row)
+            return row["status"] == "success"
+        url, ignore, proxy = core.rest_config()
+        op = core.rest_opener(ignore, proxy)
+        deadline = time.monotonic() + 85
+        topics = []
+        def list_probe():
+            topics.extend(core.fetch_topics(url, ignore, proxy, deadline))
+            return {"visible_topics": len(topics)}
+        if check("Kafka REST v2 topics", "GET /topics", list_probe):
+            if topic is None:
+                topic = next((t for t in topics if not t.startswith("_")), None)
+            if topic:
+                checked_topic(topic)
+                endpoint = core.child_url(url, topic, "partitions")
+                partitions = []
+                def partitions_probe():
+                    data = core.get_json(op, endpoint, deadline)
+                    if not isinstance(data, list) or not data:
+                        raise ValueError("Expected non-empty v2 partition list")
+                    partitions.extend(p["partition"] for p in data
+                                      if isinstance(p, dict) and type(p.get("partition")) is int and p["partition"] >= 0)
+                    if not partitions:
+                        raise ValueError("No valid partition IDs")
+                    return {"partition_count": len(partitions)}
+                if check("Kafka partitions", "GET /topics/{topic}/partitions", partitions_probe):
+                    def offsets_probe():
+                        data = core.get_json(op, core.child_url(endpoint, partitions[0], "offsets"), deadline)
+                        if not isinstance(data, dict):
+                            raise ValueError("Expected offsets object")
+                        b, e = data.get("beginning_offset"), data.get("end_offset")
+                        if type(b) is not int or type(e) is not int or not 0 <= b <= e:
+                            raise ValueError("Invalid beginning_offset/end_offset")
+                        return {"partition": partitions[0], "offset_range_available": True}
+                    check("Kafka offsets", "GET /topics/{topic}/partitions/{partition}/offsets", offsets_probe)
+            else:
+                checks.append({"check": "Kafka partitions and offsets", "status": "not_tested",
+                               "message": "No non-internal topic selected"})
+        if os.getenv("KAFKA_SCHEMA_REGISTRY_URL", "").strip():
+            def registry_probe():
+                rurl, rop = registry()
+                data = request(rop, rurl, accept=REGISTRY, deadline=deadline)
+                if not isinstance(data, list) or not all(isinstance(x, str) for x in data):
+                    raise ValueError("Expected subject name array")
+                return {"subject_count": len(data)}
+            check("Schema Registry", "GET /subjects", registry_probe)
+        else:
+            checks.append({"check": "Schema Registry", "status": "not_configured",
+                           "message": "Set KAFKA_SCHEMA_REGISTRY_URL in local .env and recreate Docker"})
+        if os.getenv("KAFKA_ADMIN_CLUSTER_URL", "").strip():
+            def admin_probe():
+                base = os.getenv("KAFKA_ADMIN_CLUSTER_URL").strip()
+                core.origin(base)
+                data = request(op, core.child_url(base, "consumer-groups"),
+                               accept="application/json", deadline=deadline)
+                if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+                    raise ValueError("Expected REST v3 data array")
+                return {"first_page_groups": len(data["data"])}
+            check("REST v3 administration", "GET /consumer-groups", admin_probe)
+        else:
+            def discover_probe():
+                base = root(url, "/topics")
+                data = request(op, core.child_url(base, "kafka", "v3", "clusters"),
+                               accept="application/json", deadline=deadline)
+                if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+                    raise ValueError("Expected REST v3 cluster list")
+                ids = [r["cluster_id"] for r in data["data"] if isinstance(r, dict) and isinstance(r.get("cluster_id"), str)]
+                return {"cluster_ids": ids, "note": "Set KAFKA_ADMIN_CLUSTER_URL to authorized cluster resource; no auto-selection"}
+            check("REST v3 discovery (optional)", "GET /kafka/v3/clusters", discover_probe)
+            checks.append({"check": "REST v3 administration", "status": "not_configured",
+                           "message": "KAFKA_ADMIN_CLUSTER_URL not configured"})
+        checks.append({"check": "Consumer create / assign / seek / read", "status": "not_tested",
+                       "message": "No consumer created by diagnostics; use latest messages on a known topic to test these steps"})
+        checks.append({"check": "Avro publication", "status": "not_tested",
+                       "message": "Publication never tested by diagnostics"})
+        return {"status": "partial" if any(r["status"] != "success" for r in checks) else "success",
+                "selected_topic": topic, "ssl_verification": not ignore, "proxy_mode": proxy,
+                "data": checks, "note": "Only GET probes. No credentials, full URLs or records returned."}
+
     string = {"type": "string", "minLength": 1}
     integer = lambda low, high: {"type": "integer", "minimum": low, "maximum": high}
     enum = lambda *values: {"type": "string", "enum": list(values)}
     topic = {"topic": string}
     scan_props = dict(topic, limit=integer(1, 100), scan_offsets=integer(1, 10000),
                       format=enum("avro", "json", "binary", "jsonschema", "protobuf"))
+    add("kafka_diagnose_endpoints", "Test REST v2 partitions and offsets, Schema Registry and REST v3 without creating consumers or publishing.", topic, [], diagnose)
     add("kafka_get_latest_messages", "Read bounded recent offset ranges, using isolated temporary consumers.", scan_props, ["topic"], lambda **kw: scan(mode="latest", **kw))
     add("kafka_search_by_key", "Find exact keys in bounded recent offsets.", dict(scan_props, key={}), ["topic", "key"], search)
     add("kafka_search_by_field", "Find exact dotted JSON value.", dict(scan_props, field=string, value={}), ["topic", "field", "value"], search)

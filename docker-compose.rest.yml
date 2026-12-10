@@ -17,6 +17,7 @@ services:
       MCP_PORT: "8888"
       KAFKA_REST_TOPICS_URL: ${KAFKA_REST_TOPICS_URL:?Set KAFKA_REST_TOPICS_URL in your local .env}
       KAFKA_REST_IGNORE_SSL: ${KAFKA_REST_IGNORE_SSL:-false}
+      KAFKA_REST_PROXY_MODE: ${KAFKA_REST_PROXY_MODE:-environment}
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8888), timeout=3).close()"]
       interval: 10s

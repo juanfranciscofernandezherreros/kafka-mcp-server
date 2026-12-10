@@ -45,6 +45,26 @@ Example VS Code MCP configuration in `.vscode/mcp.json`:
 }
 ```
 
+## Build troubleshooting
+
+The MCP image uses a numeric non-root UID/GID (10001:10001), without running groupadd or useradd. Kafka uses PLAINTEXT and MCP uses HTTP on localhost; neither requires certificates.
+
+If pip fails during image build with CERTIFICATE_VERIFY_FAILED because of an enterprise proxy, prefer an approved internal package mirror or properly configured trust store. If your organization explicitly permits bypassing package-server certificate verification and you cannot configure a CA, the following is an opt-in workaround for the image build only:
+
+```bash
+PIP_TRUSTED_HOST="pypi.org files.pythonhosted.org" docker compose build --no-cache kafka-mcp
+docker compose up -d
+```
+
+Alternatively put `PIP_TRUSTED_HOST="pypi.org files.pythonhosted.org"` in your local Compose .env file. This weakens package download security and should not be used by default. It does not fix certificate errors while Docker pulls base images from a registry; those must be addressed in Docker's registry/proxy configuration.
+
+After upgrading from an earlier version, run:
+
+```bash
+docker compose build --no-cache kafka-mcp
+docker compose up -d
+```
+
 ## Tools
 
 | Tool | Purpose |

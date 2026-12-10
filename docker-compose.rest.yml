@@ -8,6 +8,7 @@ services:
     volumes:
       - ./rest_server.py:/app/rest_server.py:ro
       - ./rest_features.py:/app/rest_features.py:ro
+      - ./kafka_ui.html:/app/kafka_ui.html:ro
       - ./scripts/kafka_menu.py:/app/kafka_menu.py:ro
       - ./exports:/app/exports
       - ./scripts/list_rest_topics.py:/app/list_rest_topics.py:ro

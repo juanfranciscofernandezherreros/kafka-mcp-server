@@ -2,6 +2,19 @@
 
 Guía única para Windows. Solo necesitas Docker Desktop, Docker Compose y PowerShell (o CMD). No se utiliza npx, npm, Node.js, MCP Inspector, pip ni Python instalado en Windows. No se modifica la política de ejecución de PowerShell.
 
+## Interfaz web local
+
+Desde PowerShell, con el .env que ya funciona:
+
+~~~powershell
+git pull
+.\kafka_ui.bat
+~~~
+
+Si la excepción SSL está autorizada y ya la utilizabas, ejecuta .\kafka_ui.bat --ignore-ssl. El BAT arranca el mismo contenedor, comprueba el MCP y abre http://localhost:8888/ui en el navegador predeterminado. No instala Node.js, npm, paquetes ni imágenes adicionales. El puerto continúa publicado únicamente en loopback.
+
+La interfaz descubre las herramientas reales mediante tools/list, crea formularios según sus esquemas y ejecuta tools/call. Permite buscar topics, consultar conteos, leer mensajes, buscar globalmente con continuación automática, consultar esquemas, monitorizar y exportar resultados desde el navegador. Los resultados se muestran con sus estados reales y detalles JSON; no se usan datos ficticios. La publicación exige la misma habilitación y allowlist del servidor, además de confirmación escrita. No habilites escritura en producción. Los datos se mantienen en la página, sin servicios externos ni almacenamiento persistente del navegador; las descargas se guardan donde indique el navegador. La búsqueda global tiene límite de 100 páginas y de resultados retenidos en memoria; detenerla impide pedir nuevas páginas, pero no cancela una llamada al servidor que esté en curso. Los límites, permisos y formatos de las herramientas existentes siguen aplicándose. La UI no sustituye los BAT existentes.
+
 ## 1. Configuración inicial (una sola vez)
 
 Abre PowerShell en el repositorio y ejecuta:

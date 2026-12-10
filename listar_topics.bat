@@ -96,10 +96,16 @@ if errorlevel 1 goto failed
 :list_topics
 set "STEP=Listing corporate Kafka topics through MCP"
 echo [5/5] Running requested MCP operation...
+if /I "%KAFKA_MCP_ACTION%"=="web_ui" goto web_ui
 if defined KAFKA_MCP_ACTION goto interactive_action
 if defined COUNT_ARG echo Counting estimated messages for every topic...
 %REST% exec -T kafka-mcp python /app/list_rest_topics.py %COUNT_ARG%
 if errorlevel 1 goto list_failed
+goto operation_ok
+
+:web_ui
+echo Kafka MCP UI: http://localhost:8888/ui
+start "" "http://localhost:8888/ui"
 goto operation_ok
 
 :interactive_action

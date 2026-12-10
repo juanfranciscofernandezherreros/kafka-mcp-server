@@ -1,139 +1,123 @@
-# Listar todos los topics del Kafka corporativo mediante MCP
+# Kafka MCP — Listar todos los topics corporativos
 
-Solo necesitas Docker Desktop, Docker Compose y PowerShell o CMD. No se utiliza npx, npm, Inspector, pip ni Python instalado en Windows. El modo REST no construye imágenes ni instala paquetes. Es de solo lectura.
+Guía única para Windows. Solo necesitas Docker Desktop, Docker Compose y PowerShell (o CMD). No se utiliza npx, npm, Node.js, MCP Inspector, pip ni Python instalado en Windows. No se modifica la política de ejecución de PowerShell.
 
-## 1. Configuración
+## 1. Configuración inicial (una sola vez)
 
-Desde la raíz del repositorio:
+Abre PowerShell en el repositorio y ejecuta:
 
 ```powershell
 git pull
 ```
 
-En el fichero local .env (junto a docker-compose.rest.yml), configura la URL completa de tu REST Proxy, incluyendo /topics:
+Conserva tu fichero local .env junto a docker-compose.rest.yml. Debe contener la URL completa del REST Proxy que utilizabas en rest.proxy.url:
 
 ```dotenv
 KAFKA_REST_TOPICS_URL=https://TU-REST-PROXY-CORPORATIVO/topics
 KAFKA_REST_IGNORE_SSL=false
 ```
 
-Utiliza la URL corporativa original que tenías en rest.proxy.url. No la publiques en Git. No necesitas Schema Registry para listar topics.
+Usa tu dirección real, incluido /topics. No publiques .env en Git. No necesitas Schema Registry para esta operación. Arranca Docker Desktop y conéctate a la red corporativa o VPN autorizada.
 
-Si no puedes instalar certificados y tu organización permite expresamente desactivar su verificación para este endpoint, configura KAFKA_REST_IGNORE_SSL=true. Esto reduce la seguridad TLS. Conéctate a la VPN o red autorizada. El MCP local utiliza HTTP, no certificados.
+## 2. Ejecutar todo desde PowerShell
 
-## 2. Arrancar el MCP
-
-Si el servicio local antiguo ocupa el puerto 8888, detenlo:
+Si tienes autorizada la excepción SSL para el certificado autofirmado del REST Proxy, ejecuta:
 
 ```powershell
-docker-compose stop kafka-mcp
+.\listar_topics.bat --ignore-ssl
 ```
 
-Arranca el nuevo modo REST (sin build ni pip):
+Este parámetro desactiva expresamente la verificación del certificado para el REST Proxy durante esta ejecución y reduce la seguridad TLS. No cambia la configuración de Windows, Docker, pip ni el fichero .env. Si la excepción no está autorizada, utiliza la CA corporativa de confianza y ejecuta:
 
 ```powershell
-docker-compose -p kafka-rest -f docker-compose.rest.yml up -d --force-recreate
-docker-compose -p kafka-rest -f docker-compose.rest.yml ps
+.\listar_topics.bat --verify-ssl
 ```
 
-Si usas Compose v2, puedes reemplazar docker-compose por docker compose. El contenedor debe aparecer en ejecución y healthy. No se arranca ningún broker local. El servidor escucha en http://localhost:8888/mcp.
+Sin parámetros, el BAT respeta la configuración de .env o de la sesión, con verificación activada por defecto. No hay que ejecutar otros comandos para arrancar y listar una vez configurada la URL. El BAT también funciona desde CMD o con la ruta completa; utiliza la carpeta donde está guardado.
 
-Si Docker falla al descargar la imagen base por SSL, usa una imagen Python 3.11 ya disponible y autorizada (consulta docker images), o solicita el acceso al registro aprobado. Puedes indicar su nombre exacto con KAFKA_REST_PYTHON_IMAGE en .env. Esto es independiente de los certificados del REST Proxy. No hay descargas de paquetes Python en este modo.
+El BAT realiza automáticamente:
 
-## 3. Listar todos los topics
+1. Comprueba Docker Desktop, Compose y la configuración REST.
+2. Detiene el servicio MCP local anterior para liberar el puerto 8888, sin borrar datos.
+3. Arranca y recrea el MCP REST con la imagen Python existente, sin build ni pull.
+4. Espera a que MCP responda y verifica la variable SSL dentro del contenedor.
+5. Invoca kafka_list_topics a través de MCP Streamable HTTP e imprime todos los nombres visibles según tus permisos.
 
-### 3.1. Comprobar la configuración SSL antes de consultar Kafka
+El MCP permanece en ejecución en http://localhost:8888/mcp. Es de solo lectura y solo realiza GET al REST Proxy corporativo; no crea, elimina ni modifica topics.
 
-La configuración original indicaba `ignore.ssl=true`. Si tu organización autoriza expresamente esa excepción y no puedes instalar certificados, establece `KAFKA_REST_IGNORE_SSL=true` en `.env` y ejecuta estos comandos en PowerShell para asegurar que llega al contenedor:
+## 3. Resultado esperado
 
-```powershell
-$env:KAFKA_REST_IGNORE_SSL="true"
-docker-compose -p kafka-rest -f docker-compose.rest.yml up -d --force-recreate
-docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp printenv KAFKA_REST_IGNORE_SSL
-```
-
-La última línea debe devolver `true`. La variable de PowerShell prevalece sobre `.env`. No basta con reiniciar el contenedor tras cambiar `.env`; hay que recrearlo. En CMD, sustituye la primera línea por `set "KAFKA_REST_IGNORE_SSL=true"`. No hay que reconstruir imágenes ni instalar paquetes.
-
-La excepción reduce la seguridad TLS y solo afecta a la verificación del certificado del REST Proxy. No resuelve errores de negociación TLS, mTLS ni permisos. Si no está autorizada, utiliza una CA o un proxy aprobado.
-
-### 3.2. Comprobar MCP sin llamar al Kafka corporativo
-
-Ejecuta los comandos de los apartados 3.2 y 3.3 directamente en PowerShell o CMD. No copies archivos, no uses tuberías, no necesitas instalar nada. El script ya está montado en /app/list_rest_topics.py.
-
-Primero comprueba que MCP funciona sin llamar al Kafka corporativo:
-
-```powershell
-docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp python /app/list_rest_topics.py --tools-only
-```
-
-Resultado esperado:
+Ejemplo ficticio:
 
 ```text
 PASS: MCP is running; kafka_list_topics is available
-```
-
-### 3.3. Consultar todos los topics reales
-
-Si la comprobación anterior funciona, ejecuta:
-
-```powershell
-docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp python /app/list_rest_topics.py
-```
-
-Ejemplo ficticio de respuesta:
-
-```text
+KAFKA_REST_IGNORE_SSL=true
 Total topics: 3
 customers
 orders
 payments
 PASS: kafka_list_topics via REST Proxy
+SUCCESS: Topic listing completed. REST MCP remains running.
 ```
 
-El cliente inicializa MCP por HTTP, descubre la herramienta kafka_list_topics y la ejecuta. El servidor realiza GET al REST Proxy corporativo y devuelve todos los topics visibles con tus permisos, ordenados y sin duplicados. No crea ni elimina nada.
-
-## 4. Si falla el punto 3
-
-### Solución al error SSL de certificado autofirmado
-
-En la prueba de Windows se ha observado `PASS: MCP is running; kafka_list_topics is available`, seguido de `SSL: CERTIFICATE_VERIFY_FAILED` / `self-signed certificate` al listar topics. Esto confirma que MCP arranca correctamente y que falla la validación del certificado HTTPS del REST Proxy.
-
-Si la excepción SSL está autorizada por tu organización, ejecuta estas cuatro líneas en la misma ventana de PowerShell, desde la raíz del repositorio:
+Consulta el código de salida inmediatamente después:
 
 ```powershell
-$env:KAFKA_REST_IGNORE_SSL="true"
-docker-compose -p kafka-rest -f docker-compose.rest.yml up -d --force-recreate
-docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp printenv KAFKA_REST_IGNORE_SSL
-docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp python /app/list_rest_topics.py
+$LASTEXITCODE
 ```
 
-Comprueba que la tercera línea devuelve `true` antes de ejecutar la cuarta. Para conservar la configuración en futuras sesiones, establece también `KAFKA_REST_IGNORE_SSL=true` en el fichero local `.env`, siempre que esté autorizado. No necesitas instalar certificados para esta excepción, ni usar npx, npm, pip o reconstruir imágenes. La excepción reduce la seguridad TLS; si no está autorizada, utiliza la CA corporativa de confianza. La corrección todavía debe validarse en tu red.
+0 indica éxito; 1 indica fallo; 2 indica argumentos incorrectos. Un resultado válido puede contener cero topics. El BAT no imprime SUCCESS si falla la consulta.
 
-### Otros errores y logs
+## 4. Si aparece un error
+
+El error de la prueba anterior era SSL: CERTIFICATE_VERIFY_FAILED / self-signed certificate después de que MCP mostrase PASS. Esto confirma que el MCP arrancó y que falló la validación del certificado del REST Proxy.
+
+Si está autorizada la excepción, ejecuta directamente:
+
+```powershell
+.\listar_topics.bat --ignore-ssl
+```
+
+Comprueba que se imprime KAFKA_REST_IGNORE_SSL=true. El BAT recrea el contenedor automáticamente y comprueba el valor. No basta con modificar .env o reiniciar el contenedor anterior. Si el error persiste, puede tratarse de negociación TLS, mTLS o un proxy de red.
+
+| Error | Solución |
+| --- | --- |
+| Checking Docker Desktop | Arranca Docker Desktop y comprueba Docker Compose. |
+| Checking REST configuration | Revisa la URL completa en .env. |
+| Starting REST MCP / imagen no disponible | El BAT no descarga imágenes. Ejecuta docker images y configura KAFKA_REST_PYTHON_IMAGE con una imagen Python 3.11 disponible y aprobada, o consigue la imagen desde el registro autorizado. |
+| Puerto 8888 ocupado | Comprueba qué otro proceso lo utiliza. |
+| HTTP 401 / 403 | Revisa permisos o requisitos de autenticación autorizados. |
+| HTTP 404 | Revisa la URL /topics. |
+| DNS / timeout | Comprueba la red corporativa, VPN y acceso desde Docker Desktop. |
+| Unexpected topics response | Comprueba el formato de respuesta del REST Proxy. |
+
+El BAT muestra los últimos logs cuando falla. Para consultarlos de nuevo:
 
 ```powershell
 docker-compose -p kafka-rest -f docker-compose.rest.yml logs --tail=100 kafka-mcp
 ```
 
-| Error | Qué revisar |
-| --- | --- |
-| No such file /app/list_rest_topics.py | Ejecuta git pull y repite el paso 2 con --force-recreate. |
-| ModuleNotFoundError: mcp | Estás ejecutando la versión anterior; actualiza y recrea el contenedor REST. La nueva no importa el SDK. |
-| Connection refused | Comprueba ps y los logs del contenedor. |
-| SSL: CERTIFICATE_VERIFY_FAILED en la consulta | Comprueba la configuración de confianza del REST Proxy. La excepción KAFKA_REST_IGNORE_SSL=true solo puede usarse si está autorizada; recrea el contenedor tras cambiar .env. |
-| HTTP 401 / 403 | El proxy puede requerir autenticación o permisos. |
-| HTTP 404 | Revisa la URL completa, incluido /topics. |
-| DNS / timeout | Comprueba la VPN, DNS y acceso desde Docker Desktop. |
-| Unexpected topics response | El endpoint no devuelve el JSON esperado del REST Proxy. |
+Puedes sustituir docker-compose por docker compose. No publiques logs con información interna. La excepción SSL solo afecta al REST Proxy y no corrige errores de descarga de imágenes Docker.
 
-Si --tools-only funciona y el listado falla, MCP está arrancado y el problema está en la consulta al REST Proxy o su respuesta. Si persiste el error SSL incluso cuando `printenv` devuelve `true`, conserva el error exacto (sin credenciales ni datos sensibles) y los logs: puede tratarse de un problema de negociación TLS, mTLS o del proxy de red y no de la validación del certificado.
-
-## 5. Detener
+## 5. Detener el MCP
 
 ```powershell
 docker-compose -p kafka-rest -f docker-compose.rest.yml down
 ```
 
-El broker local y sus pruebas están documentados en [TESTING.md](TESTING.md). No ejecutes esas pruebas de creación o eliminación contra el clúster corporativo.
+## 6. Otros archivos y modo local de desarrollo
 
-Esta implementación utiliza un subconjunto de MCP Streamable HTTP en modo JSON sin sesiones, para la herramienta de listado. Los ejemplos de topics no son datos reales. La conexión corporativa debe validarse desde tu red.
+El modo REST usa docker-compose.rest.yml, rest_server.py y scripts/list_rest_topics.py. No depende del SDK MCP ni instala paquetes; implementa un subconjunto de Streamable HTTP en modo JSON sin sesiones.
+
+Se conserva el modo Kafka local original (fork de [Joel-hanson/kafka-mcp-server](https://github.com/Joel-hanson/kafka-mcp-server)), con docker-compose.yml, Dockerfile, server.py, kafka_utils.py y kafka_search.py. Solo para desarrollo, después de detener el MCP REST:
+
+```powershell
+docker-compose up -d --build
+Get-Content -Raw .\scripts\smoke_test.py | docker-compose exec -T kafka-mcp python -
+```
+
+La prueba local crea y elimina un topic temporal y verifica la búsqueda por clave, JSON, texto y offset. No se debe ejecutar contra el clúster corporativo. El modo local conserva también scripts/manual_mcp.py y scripts/test_list_topics.py; este último admite --read-only para no modificar topics. El broker local guarda sus datos en el volumen kafka-data; no borres volúmenes como primer paso de diagnóstico. Las búsquedas locales son acotadas, no indexadas, y un resultado parcial no demuestra ausencia de eventos.
+
+El modo local puede requerir una descarga de dependencias para construir su imagen; no es necesaria para el BAT REST. Mantén los puertos locales y no publiques credenciales.
+
+**Estado:** el BAT y la guía están preparados; falta validar la ejecución en Windows y la conexión real desde la red corporativa. Los nombres de ejemplo no corresponden a topics consultados.

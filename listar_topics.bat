@@ -3,22 +3,33 @@ setlocal EnableExtensions DisableDelayedExpansion
 pushd "%~dp0" || exit /b 1
 
 set "SSL_OVERRIDE="
+set "COUNT_ARG="
+:parse_args
 if "%~1"=="" goto args_ok
+if /I "%~1"=="--count" goto count_arg
 if /I "%~1"=="--ignore-ssl" goto ignore_ssl
 if /I "%~1"=="--verify-ssl" goto verify_ssl
 goto usage
 
+:count_arg
+set "COUNT_ARG=--count"
+shift
+goto parse_args
+
 :ignore_ssl
-if not "%~2"=="" goto usage
+if defined SSL_OVERRIDE goto usage
 set "KAFKA_REST_IGNORE_SSL=true"
 set "SSL_OVERRIDE=true"
 echo WARNING: REST Proxy certificate verification disabled for this run.
-goto args_ok
+shift
+goto parse_args
 
 :verify_ssl
-if not "%~2"=="" goto usage
+if defined SSL_OVERRIDE goto usage
 set "KAFKA_REST_IGNORE_SSL=false"
 set "SSL_OVERRIDE=false"
+shift
+goto parse_args
 
 :args_ok
 echo ============================================================
@@ -85,7 +96,8 @@ if errorlevel 1 goto failed
 :list_topics
 set "STEP=Listing corporate Kafka topics through MCP"
 echo [5/5] Listing all visible topics...
-%REST% exec -T kafka-mcp python /app/list_rest_topics.py
+if defined COUNT_ARG echo Counting estimated messages for every topic...
+%REST% exec -T kafka-mcp python /app/list_rest_topics.py %COUNT_ARG%
 if errorlevel 1 goto list_failed
 echo.
 echo SUCCESS: Topic listing completed. REST MCP remains running.
@@ -118,7 +130,7 @@ echo WINDOWS JAVA: Java unavailable. Comparison not executed; no installation at
 exit /b 3
 
 :usage
-echo Usage: listar_topics.bat [--ignore-ssl ^| --verify-ssl]
+echo Usage: listar_topics.bat [--count] [--ignore-ssl ^| --verify-ssl]
 echo Use --ignore-ssl only if your organization authorizes the TLS exception.
 popd
 exit /b 2

@@ -8,7 +8,7 @@ Guía de validación local en Windows (PowerShell y CMD). El objetivo es comprob
 - Git.
 - Puertos locales 9092 (Kafka) y 8888 (MCP) disponibles.
 - Acceso a los registros de imágenes y paquetes Python. No se requieren certificados para la comunicación local Kafka/MCP.
-- Node.js/npm solamente para MCP Inspector (prueba manual opcional).
+- No se necesita Node.js, npm ni Python en Windows para la prueba manual desde Docker. Node.js solo es necesario si eliges Inspector.
 
 En los ejemplos se utiliza `docker-compose`. Si tienes Compose v2, puedes sustituirlo por `docker compose`.
 
@@ -115,31 +115,50 @@ Código de salida esperado: 0. El mensaje PASS se imprime antes de la limpieza, 
 
 Esta prueba no cubre todas las herramientas, la búsqueda por cabeceras, las condiciones de carga, ni todos los casos límite.
 
-## 5. Prueba manual con MCP Inspector
+## 5. Prueba manual sin Inspector (recomendada en Windows)
 
-En Windows, abre otra consola:
+No necesitas npx, Node.js, npm ni cambiar las directivas de PowerShell. El cliente manual utiliza el SDK MCP que ya está instalado dentro del contenedor. No requiere reconstruir la imagen.
+
+Con los servicios en ejecución, desde PowerShell o CMD, ejecuta:
 
 ```powershell
-npx.cmd @modelcontextprotocol/inspector
+git pull
+docker-compose cp scripts/manual_mcp.py kafka-mcp:/tmp/manual_mcp.py
+docker-compose exec kafka-mcp python /tmp/manual_mcp.py
 ```
 
-En Windows, PowerShell puede bloquear npx.ps1 con un error de directiva de ejecución (PSSecurityException). Usar npx.cmd selecciona el lanzador CMD sin cambiar la política de ejecución de PowerShell ni necesitar permisos de administrador. Si la organización bloquea expresamente la instalación o ejecución de Node/npm, consulta con IT. Si estás en CMD, también puedes utilizar npx @modelcontextprotocol/inspector.
+Si utilizas Docker Compose v2, puedes escribir `docker compose` en lugar de `docker-compose`. Si tu versión no reconoce el subcomando cp, ejecuta `docker-compose ps -q kafka-mcp`, copia el ID que devuelve y usa `docker cp scripts/manual_mcp.py ID:/tmp/manual_mcp.py`, sustituyendo ID por el identificador real. Después ejecuta el último comando anterior.
 
-Si npm falla por certificados, usa el registro y la configuración de confianza aprobados por tu organización; la variable PIP_TRUSTED_HOST solo afecta a pip.
+Resultado esperado:
 
-En la interfaz de Inspector:
+```text
+Connected to MCP on port 8888.
+- kafka_initialize_connection
+- kafka_list_topics
+- kafka_create_topic
+- kafka_delete_topic
+- kafka_get_topic_info
+- kafka_send_message
+- kafka_search_messages
+MCP>
+```
 
-- Transport Type: Streamable HTTP
-- URL: http://localhost:8888/mcp
-- Pulsa Connect y luego Tools > List Tools.
+En el prompt MCP> escribe el nombre de la herramienta y pulsa Enter. Cuando aparezca JSON arguments [{}]>, introduce los argumentos JSON en una sola línea y pulsa Enter. Para herramientas sin parámetros, pulsa Enter directamente. Puedes escribir list para listar herramientas, schema seguido del nombre para ver sus parámetros y exit para salir.
 
-Deberían aparecer kafka_initialize_connection, kafka_list_topics, kafka_create_topic, kafka_delete_topic, kafka_get_topic_info, kafka_send_message y kafka_search_messages.
+Ejemplo de una interacción manual (no copies los prefijos MCP> ni JSON arguments):
 
-No hace falta llamar a kafka_initialize_connection porque el contenedor carga automáticamente kafka.docker.properties. La URL /mcp no es una página web ni una API REST ordinaria.
+```text
+MCP> kafka_list_topics
+JSON arguments [{}]> {}
+```
+
+No hace falta llamar a kafka_initialize_connection porque el contenedor carga automáticamente kafka.docker.properties. La sesión utiliza Streamable HTTP en http://127.0.0.1:8888/mcp dentro del contenedor, no una API REST ordinaria.
+
+Para realizar las pruebas siguientes, escribe el nombre de cada herramienta en MCP> y después pega el JSON correspondiente. La eliminación de topics solicita confirmación explícita: escribe yes solo para el topic temporal creado por ti.
 
 ### 5.1. Crear un topic de prueba
 
-Selecciona `kafka_create_topic` y ejecuta:
+Escribe `kafka_create_topic` en MCP> e introduce estos argumentos:
 
 ```json
 {"name":"mcp-manual-test-001","partitions":3,"replication_factor":1}
@@ -237,7 +256,7 @@ Ejecuta estos argumentos con `kafka_delete_topic`. Comprueba con `kafka_list_top
 | Puerto ocupado | PowerShell: `Get-NetTCPConnection -LocalPort 8888,9092 -State Listen` |
 | Kafka unhealthy | `docker-compose logs --tail=200 kafka` |
 | MCP no arranca | `docker-compose logs --tail=200 kafka-mcp` |
-| Inspector no conecta | Verificar puerto 8888, URL completa /mcp y Streamable HTTP. |
+| Cliente manual no conecta | Comprobar que kafka-mcp está healthy, revisar sus logs y verificar el puerto 8888. |
 | No aparece la herramienta de búsqueda | Actualizar con git pull y reconstruir con docker-compose up -d --build. |
 | No aparece el mensaje | Revisar topic, key, filtro, retención, ventana temporal y complete/stop_reason. |
 
@@ -258,6 +277,10 @@ Esto mantiene el volumen Kafka. Usa `docker-compose down -v` únicamente si dese
 - [ ] Kafka responde en el puerto 9092.
 - [ ] MCP responde en el puerto 8888.
 - [ ] El smoke test muestra PASS y termina con código 0.
-- [ ] Inspector descubre las siete herramientas (opcional).
+- [ ] El cliente manual descubre las siete herramientas (opcional).
 - [ ] Las búsquedas manuales devuelven los eventos esperados (opcional).
 - [ ] Los topics de prueba se han eliminado.
+
+## 9. Alternativa opcional: MCP Inspector
+
+Si tu organización permite ejecutar Node.js/npm, puedes usar `npx.cmd @modelcontextprotocol/inspector`, seleccionar Streamable HTTP y conectar a http://localhost:8888/mcp. Si Windows bloquea su ejecución, utiliza el cliente manual de la sección 5 sin modificar la política de seguridad. No es necesario instalar Inspector para completar las pruebas.

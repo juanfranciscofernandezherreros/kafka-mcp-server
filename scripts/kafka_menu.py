@@ -78,10 +78,78 @@ def dashboard(result):
     return "exports/" + name
 
 
+def global_search(tool, schema):
+    _, mode = prompt("mode", schema["properties"]["mode"], True)
+    args = {"mode": mode}
+    if mode == "field":
+        _, args["field"] = prompt("field", {"type": "string"}, True)
+    if mode == "text":
+        _, args["query"] = prompt("text", {"type": "string"}, True)
+    elif mode == "date":
+        _, start = prompt("start (ISO 8601 with timezone)", {"type": "string"}, True)
+        _, end = prompt("end (ISO 8601 with timezone)", {"type": "string"}, True)
+        args["query"] = {"start": start, "end": end}
+        present, field = prompt("timestamp_field", {"type": "string"}, False)
+        if present:
+            args["query"]["timestamp_field"] = field
+    else:
+        print("Exact JSON value: for a string type \"123\", for a number type 123.")
+        _, args["query"] = prompt("query", {}, True)
+    for name in ("topic_prefix", "limit", "scan_offsets", "format", "max_topics", "seconds_per_topic"):
+        present, value = prompt(name, schema["properties"][name], False)
+        if present:
+            args[name] = value
+    attempted = scanned = matches = incomplete = 0
+    selected = None
+    cursor = None
+    pages = 0
+    while True:
+        pages += 1
+        print(f"\nSearching page {pages} (bounded search)...", flush=True)
+        page_args = dict(args)
+        if cursor is not None:
+            page_args["after_topic"] = cursor
+        response = rpc("tools/call", {"name": tool, "arguments": page_args}, pages + 10)
+        result = json.loads(response["content"][0]["text"])
+        if response.get("isError") or result.get("status") == "error":
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 1
+        selected = result["selected_topics"]
+        attempted += result["attempted_topics"]
+        scanned += result["scanned"]
+        matches += result["match_count"]
+        for row in result["topics"]:
+            if row["status"] != "success" or not row.get("complete"):
+                incomplete += 1
+            print(f"{row['topic']} | {row['status']} | matches={row['match_count']} | scanned={row['scanned']}", flush=True)
+            print(json.dumps(row, ensure_ascii=False, indent=2))
+        next_cursor = result.get("next_after_topic")
+        if not next_cursor:
+            if result["attempted_topics"] != result["remaining_at_start"]:
+                incomplete += 1
+                print("Search stopped before all remaining topics were attempted.")
+            break
+        if cursor is not None and next_cursor <= cursor:
+            print("Invalid continuation cursor; stopping.")
+            incomplete += 1
+            break
+        cursor = next_cursor
+        if pages >= 1000:
+            print("Page safety limit reached; remaining topics not searched.")
+            incomplete += 1
+            break
+    print(f"\nTopics attempted: {attempted}; currently selected: {selected}; incomplete/error: {incomplete}")
+    print(f"Records inspected: {scanned}; matches returned: {matches}")
+    print("Recent offset windows only; no match is not proof of absence.")
+    return 1 if incomplete else 0
+
+
 def run(tool, tools):
     if tool not in tools:
         raise RuntimeError("Tool not available: " + tool)
     schema = tools[tool]["inputSchema"]
+    if tool == "kafka_search_all_topics":
+        return global_search(tool, schema)
     args = {}
     print("\n" + tool + " — " + tools[tool]["description"])
     print("JSON arguments such as key/value: strings require quotes, e.g. \"123\".")
@@ -141,6 +209,7 @@ MENU = [
     ("Generar dummy Avro", "kafka_generate_dummy"),
     ("Validar Avro", "kafka_validate_avro"),
     ("Publicar Avro (opt-in)", "kafka_send_avro_message"),
+    ("Buscar en todos los topics", "kafka_search_all_topics"),
 ]
 
 

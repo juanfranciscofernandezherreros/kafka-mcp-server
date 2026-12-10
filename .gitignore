@@ -193,3 +193,6 @@ cython_debug/
 .cursorignore
 .cursorindexingignore
 .env
+
+# Local topic listing may contain internal names
+/topics.txt

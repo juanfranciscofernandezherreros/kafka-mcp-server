@@ -135,6 +135,7 @@ El menú ofrece todas las operaciones. Los BAT individuales abren la operación 
 | buscar_por_campo.bat | kafka_search_by_field | Campo JSON, admite rutas como order.id |
 | buscar_por_texto.bat | kafka_search_by_text | Texto dentro del valor |
 | buscar_por_fecha.bat | kafka_search_by_date | Filtrar por fecha, con timestamp del broker o del payload |
+| buscar_todos_topics.bat | kafka_search_all_topics | Buscar en todos los topics visibles, por lotes |
 | leer_por_offset.bat | kafka_get_message | Partición y offset exactos |
 | exportar_mensajes.bat | kafka_export_messages | Exportación JSON o CSV |
 | listar_schemas.bat | kafka_list_schemas | Subjects del registry |
@@ -170,6 +171,20 @@ El resultado indica complete, stop_reason y offset_ranges. Un resultado parcial,
 Para buscar entre fechas, introduce start y end en ISO 8601 con zona horaria (por ejemplo 2026-01-01T00:00:00Z). El intervalo incluye start y excluye end. REST v2 normalmente no devuelve timestamps del broker; en ese caso indica opcionalmente timestamp_field, por ejemplo event.createdAt, si el mensaje contiene una fecha ISO 8601 con zona o milisegundos Unix. Si faltan timestamps, la búsqueda informa de resultado parcial; nunca inventa fechas.
 
 Se necesita permiso de lectura y creación de consumidores temporales, además de acceso a particiones y offsets. REST Proxy mantiene consumidores en una instancia concreta: si el ingress reparte llamadas sin afinidad, puede fallar con 404. No se siguen URLs de otro origen ni se intenta acceder a hosts internos devueltos por el servidor. No cambies permisos o rutas sin autorización.
+
+### Búsqueda global en todos los topics
+
+~~~powershell
+.\buscar_todos_topics.bat --ignore-ssl
+~~~
+
+Omite --ignore-ssl si no necesitas esa excepción autorizada. También está en la opción 24 del menú central. No pide el nombre de un topic; solicita el tipo de búsqueda (key, field, text o date). Para key y field introduce un valor JSON exacto: "123" es texto y 123 es número. Para text introduce texto directamente. Para field especifica la ruta JSON (por ejemplo transactionId); para date introduce dos fechas ISO con zona horaria y opcionalmente el campo de timestamp.
+
+Pulsa Enter en topic_prefix para recorrer todos los topics visibles, o indica un prefijo para limitar la búsqueda. Por defecto utiliza Avro, los últimos 1000 offsets por partición, hasta 10 coincidencias por topic, lotes de cinco topics y 15 segundos aproximados de consulta por topic más limpieza. Los parámetros opcionales permiten ajustar esos límites. Los formatos pueden diferir entre topics: los errores de deserialización o acceso se muestran individualmente y no se cambia automáticamente de formato.
+
+El BAT recorre los lotes hasta terminar o alcanzar un límite, imprime cada topic, sus coincidencias y el total inspeccionado. Los resultados parciales o errores producen código de salida 1, incluso si hay coincidencias. Una coincidencia incluye topic, partición, offset, key y value, según lo que entregue el REST Proxy. No se publican mensajes ni se confirman offsets. Los consumidores temporales se eliminan al terminar cuando es posible.
+
+La herramienta MCP kafka_search_all_topics admite, por ejemplo, {"mode":"field","field":"transactionId","query":"123456","scan_offsets":1000,"format":"avro"}. Devuelve una página con topics, scanned, match_count y next_after_topic. Para continuar, pasa ese cursor como after_topic con los mismos filtros. El BAT hace esta continuación automáticamente. El listado de topics se obtiene de nuevo en cada página; no es una instantánea del clúster. La búsqueda no está indexada y no garantiza encontrar eventos antiguos, topics no autorizados o mensajes fuera de los límites. Si se alcanza un límite por topic, su cobertura se marca parcial. Evita usar ventanas grandes en clústeres de producción.
 
 ### Schema Registry y administración v3
 

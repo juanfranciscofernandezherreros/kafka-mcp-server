@@ -13,6 +13,7 @@ from urllib.request import Request
 V2 = "application/vnd.kafka.v2+json"
 AVRO = "application/vnd.kafka.avro.v2+json"
 REGISTRY = "application/vnd.schemaregistry.v1+json"
+MISSING = object()
 NOTE = "Bounded scan; no match is not proof of absence. No application offsets are committed."
 
 
@@ -132,7 +133,7 @@ def build_tools(core):
             returned_path = urlsplit(returned).path.rstrip("/")
             if not returned_path.endswith("/consumers/" + group + "/instances/" + instance):
                 raise ValueError("Unexpected consumer instance path")
-            if core.origin(returned) == core.origin(expected):
+            if core.origin(returned) == core.origin(expected) and urlsplit(returned).path.rstrip("/") == urlsplit(expected).path.rstrip("/"):
                 consumer = returned
             # REST consumers are pinned to a proxy instance. If ingress lacks
             # affinity, calls can fail; report it, do not redirect to internal hosts.
@@ -203,7 +204,7 @@ def build_tools(core):
                     request(opener, consumer, "DELETE", deadline=time.monotonic() + 8)
                 except (ValueError, OSError) as exc:
                     cleanup_error = core.describe_error(exc)
-        complete = len(reached) == len(starts) and not error and not missing_timestamp
+        complete = len(reached) == len(starts) and not error and not missing_timestamp and reason != "scan_limit"
         result = {"status": "error" if error and not records else
                   "partial" if error or cleanup_error or missing_timestamp or not complete else "success",
                   "topic": topic, "records": records, "scanned": scanned,
@@ -224,12 +225,12 @@ def build_tools(core):
         ts = row.get("timestamp")
         return (ts if type(ts) is int else -1, row["partition"], row["offset"])
 
-    def search(topic, key=None, field=None, value=None, text=None, start=None, end=None, **kw):
+    def search(topic, key=MISSING, field=None, value=None, text=None, start=None, end=None, **kw):
         lo, hi = (parse_date(start) if start else None), (parse_date(end) if end else None)
         if lo is not None and hi is not None and lo >= hi:
             raise ValueError("Start must precede end")
         def match(row):
-            if key is not None and row.get("key") != key:
+            if key is not MISSING and ("key" not in row or row["key"] != key):
                 return False
             if field is not None:
                 found, actual = field_value(row.get("value"), field)
@@ -387,11 +388,14 @@ def build_tools(core):
         avro(k, key)
         avro(v, value)
         url, op = transport()
-        data = request(op, core.child_url(url, topic), "POST",
-                       {"key_schema": ks, "value_schema": vs, "records": [{"key": key, "value": value}]},
-                       content_type=AVRO)
+        try:
+            data = request(op, core.child_url(url, topic), "POST",
+                           {"key_schema": ks, "value_schema": vs, "records": [{"key": key, "value": value}]},
+                           content_type=AVRO)
+        except (ValueError, OSError) as exc:
+            return {"status": "error", "message": "Publication not confirmed; inspect broker before retrying: " + core.describe_error(exc)}
         offsets = data.get("offsets") if isinstance(data, dict) else None
-        if not isinstance(offsets, list) or len(offsets) != 1 or offsets[0].get("error_code") not in (0, None) or type(offsets[0].get("offset")) is not int or offsets[0]["offset"] < 0:
+        if not isinstance(offsets, list) or len(offsets) != 1 or not isinstance(offsets[0], dict) or offsets[0].get("error_code") not in (0, None) or type(offsets[0].get("offset")) is not int or offsets[0]["offset"] < 0:
             return {"status": "error", "message": "Publication not confirmed; inspect broker before retrying",
                     "response": data}
         return {"status": "success", "topic": topic, "response": data}
@@ -417,12 +421,14 @@ def build_tools(core):
         return {"status": "success", "data": rows}
 
     def rate(topic, seconds=5):
-        a = core.count_topic(topic)
-        if a["status"] != "success": return a
+        deadline = time.monotonic() + 85
+        url, op = transport()
+        a = core.topic_offsets(url, op, checked_topic(topic), deadline)
         start = time.monotonic()
+        if start + seconds >= deadline:
+            raise TimeoutError("Insufficient sampling time remaining")
         time.sleep(seconds)
-        b = core.count_topic(topic)
-        if b["status"] != "success": return b
+        b = core.topic_offsets(url, op, topic, deadline)
         elapsed = time.monotonic() - start
         old = {p["partition"]: p["end_offset"] for p in a["partitions"]}
         new = {p["partition"]: p["end_offset"] for p in b["partitions"]}

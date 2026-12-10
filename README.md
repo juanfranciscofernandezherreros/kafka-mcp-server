@@ -1,243 +1,145 @@
 # Kafka MCP Server
 
-This project provides a **Model Context Protocol (MCP)** server that enables interaction with a Kafka cluster via standard tool-based interfaces. It exposes Kafka operations like producing messages, consuming, listing topics, and more — all accessible through Claude Desktop or any MCP-compatible client.
+Fork of [Joel-hanson/kafka-mcp-server](https://github.com/Joel-hanson/kafka-mcp-server) with a local Docker Compose deployment and bounded Kafka message searches.
 
-## 🛠 Features
-
-* List Kafka topics
-* Create and delete topics
-* Produce messages
-
----
-
-## 🚀 Quick Start
-
-### 1. Clone the repository
+## Quick start (Docker only)
 
 ```bash
-git clone https://github.com/joel-hanson/kafka-mcp-server.git
+git clone https://github.com/juanfranciscofernandezherreros/kafka-mcp-server.git
 cd kafka-mcp-server
+docker-compose up -d
 ```
 
-### 2. Setup Python environment (using `conda`)
+With Docker Compose v2, use `docker compose up -d` instead. For subsequent code changes, rebuild using `docker compose up -d --build`.
+
+| Service | From your computer | Inside Docker |
+| --- | --- | --- |
+| Kafka 3.9.1 (KRaft, one broker) | localhost:9092 | kafka:29092 |
+| MCP (Streamable HTTP) | http://localhost:8000/mcp | http://kafka-mcp:8000/mcp |
+
+Both published ports bind to loopback. Compose waits for Kafka's health check before launching MCP. The MCP container automatically loads `kafka.docker.properties`; no manual initialization or Python installation is required. Kafka data is persisted in the `kafka-data` volume.
 
 ```bash
-conda create -n kafka-mcp python=3.10 -y
-conda activate kafka-mcp
-pip install -r requirements.txt
+docker compose ps
+docker compose logs -f kafka-mcp
 ```
 
-### 3. Start the MCP server (for local dev)
+The MCP URL is a protocol endpoint, not a browser UI or REST endpoint. Open MCP Inspector on your host (Node.js/npm required for this optional client):
 
 ```bash
-mcp dev
+npx @modelcontextprotocol/inspector
 ```
 
-This starts the server and opens the **MCP Inspector** so you can test tool prompts and responses.
+Select Streamable HTTP and enter `http://localhost:8000/mcp`. Connect and list tools. Use an HTTP-capable MCP client on the same machine. Cloud-hosted clients cannot reach your local loopback address.
 
----
-
-## Usage
-
-### Running the Server
-
-```bash
-python server.py
-```
-
-### Available Tools
-
-1. **kafka_initialize_connection** - Connect to Kafka using a properties file
-2. **kafka_list_topics** - List all topics in the cluster
-3. **kafka_create_topic** - Create a new topic
-4. **kafka_delete_topic** - Delete an existing topic
-5. **kafka_get_topic_info** - Get detailed information about a topic
-
-### Example Usage Flow
-
-1. First, connect to Kafka:
-
-   ```text
-   Use kafka_initialize_connection with your properties file <path>
-   OR
-   Initialize connection with kafka using the properties file <path>
-   ```
-
-2. List existing topics:
-
-   ```text
-   Use kafka_list_topics to see all topics
-   OR
-   List all the topics
-   ```
-
-3. Create a new topic:
-
-   ```text
-   Use kafka_create_topic with name "my-topic", partitions 3, replication_factor 1
-   OR
-   Create me a topic with name "my-topic"
-   ```
-
-4. Get topic details:
-
-   ```text
-   Use kafka_get_topic_info for "my-topic"
-   ```
-
-## Features
-
-* **Configuration Management**: Loads Kafka connection details from standard properties files
-* **Topic Management**: List, create, delete, and inspect topics
-* **Error Handling**: Comprehensive error handling with informative messages
-* **Connection Management**: Efficient connection pooling and cleanup
-* **Extensible**: Easy to add more Kafka operations
-
-## Supported Kafka Operations
-
-### Current
-
-* Topic listing
-* Topic creation with custom partitions and replication factor
-* Topic deletion
-* Topic inspection (partitions, replicas, ISR)
-
-### Planned Features
-
-* Message production
-* Message consumption
-* Consumer group management
-* Offset management
-* Cluster information
-* Performance metrics
-
-## Troubleshooting
-
-### Common Issues
-
-1. **Connection Failed**: Verify your `bootstrap.servers` in the properties file
-2. **Authentication Error**: Check your SASL/SSL configuration
-3. **Topic Already Exists**: Use `kafka_get_topic_info` to check existing topics
-4. **Permission Denied**: Ensure your Kafka user has the necessary permissions
-
-### Logging
-
-The server logs to stdout. You can adjust the logging level by modifying the `logging.basicConfig(level=logging.INFO)` line in the code.
-
-## Security Notes
-
-* Store sensitive credentials securely
-* Use SSL/TLS for production environments
-* Implement proper authentication and authorization
-* Regularly rotate credentials
-
-## 🧠 Using with Claude Desktop
-
-> To integrate your Kafka MCP server with Claude Desktop:
-
-Install it into Claude:
-
-   ```bash
-   mcp install <file_spec> -f <optional env file>
-   ```
-
-> Note: If you are seeing dependency-related issues, please configure the claud_desktop_config.json with the absolute path to the python and provide the file to run.
-
-### MCP Client Configuration
-
-Add this to your MCP client configuration (e.g., Claude Desktop):
+Example VS Code MCP configuration in `.vscode/mcp.json`:
 
 ```json
 {
-  "mcpServers": {
+  "servers": {
     "kafka": {
-      "command": "python",
-      "args": ["/path/to/server.py"]
+      "type": "http",
+      "url": "http://localhost:8000/mcp"
     }
   }
 }
 ```
 
-   ```json
-   {
-   "mcpServers": {
-         "Kafka MCP Server": {
-            "command": "/opt/miniconda3/envs/kafka-mcp/bin/python",
-            "args": [
-            "/path/to/server.py"
-            ]
-         }
-      }
-   }
-   ```
+## Tools
 
-Claude will now detect and interact with the tools you've defined via `@mcp.prompt()` in your Python server.
+| Tool | Purpose |
+| --- | --- |
+| kafka_initialize_connection | Load and validate a properties file (optional in Docker; fixed to the configured path) |
+| kafka_list_topics | List topics |
+| kafka_create_topic | Create a topic |
+| kafka_delete_topic | Delete a topic (destructive) |
+| kafka_get_topic_info | Inspect partitions, replicas and ISR |
+| kafka_send_message | Produce a JSON message with optional string key |
+| kafka_search_messages | Read/search retained messages by key, text, dotted JSON field, header or partition/offset |
 
-## Configuration
+Original Kafka resources and prompts remain available.
 
-Create a Kafka properties file (e.g., `kafka.properties`) with your Kafka connection details:
+### Example workflow
 
-```properties
-# Basic Kafka connection
-bootstrap.servers=localhost:9092
-client.id=kafka-mcp-client
+In Inspector call `kafka_create_topic` with:
 
-# Security configuration (if needed)
-# security.protocol=SASL_SSL
-# sasl.mechanism=PLAIN
-# sasl.username=your-username
-# sasl.password=your-password
-
-# SSL configuration (if needed)
-# ssl.ca.location=/path/to/ca-cert
-# ssl.certificate.location=/path/to/client-cert
-# ssl.key.location=/path/to/client-key
+```json
+{"name":"orders","partitions":3,"replication_factor":1}
 ```
 
----
+Then `kafka_send_message`:
 
-## 📂 Project Structure
-
-```text
-kafka_mcp_server/
-├── server.py               # Main FastMCP server defining tools
-├── kafka_utils.py
-├── requirements.txt
-├── README.md
-└── ...
+```json
+{"topic":"orders","key":"12345","message":{"orderId":"12345","status":"CREATED"}}
 ```
 
----
+Then `kafka_search_messages`:
 
-## 🧩 Tool Debugging Tips
-
-* Use `mcp dev` to inspect prompt behavior interactively
-* Add `print()` or `logging.debug()` in your tool functions
-* Use structured `@prompt` function signatures to ensure correct parsing
-
----
-
-## 📦 Requirements
-
-Add this to your `requirements.txt`:
-
-```text
-kafka-python
-mcp[cli]
-pydantic
-uv
+```json
+{"topic":"orders","field":"orderId","value":"12345","lookback_minutes":60}
 ```
 
----
+Other search arguments (same tool):
 
-## Testing
+| Search | Arguments (in addition to topic) |
+| --- | --- |
+| Exact key | `"key":"12345"` |
+| Text substring | `"text":"CREATED"` |
+| Nested JSON field | `"field":"order.id","value":"12345"` |
+| Exact header | `"header":"correlationId","header_value":"abc-123"` |
+| Exact offset | `"partition":0,"offset":42` |
+| Read recent records | `"lookback_minutes":15,"limit":10` |
 
-Please run `docker compose up` to bring up kafka cluster with a single broker you can interact with using the bootstrap.server `localhost:9092`.
+Filters combine with AND. The default lookback is 60 minutes (1–10080 allowed), with at most 10,000 inspected records (up to 100,000) and 10 returned matches (up to 20). Results are in scan order, not globally sorted by timestamp. Exact partition/offset ignores the lookback. Values and keys are decoded as UTF-8; JSON values are parsed when possible. Large values and headers are truncated. Avro/Protobuf decoding is not supported.
 
----
+Searches use a separate manually assigned consumer with no consumer group or automatic offset commits. They stop at the snapshot of partition end offsets, a scan/result limit or the 15-second polling budget (Kafka metadata/network requests may take additional time). If `complete` is false, `stop_reason` indicates a partial scan; zero matches is not proof of absence. Kafka has no arbitrary payload index, so searches are bounded scans, not database queries. Only retained messages can be found.
 
-## 🔗 Resources
+## Smoke test
 
-* [MCP Protocol Docs](https://modelcontextprotocol.io/)
-* [Claude + MCP Guide](https://docs.unstructured.io/examplecode/tools/mcp)
-* [mcp CLI Reference](https://github.com/modelcontextprotocol/python-sdk)
+With the stack running and healthy:
+
+```bash
+docker compose exec -T kafka-mcp python - < scripts/smoke_test.py
+```
+
+The test creates a uniquely named temporary topic, publishes two messages, verifies searches by key, JSON field, text and exact offset, and deletes that test topic.
+
+## Manual Python / stdio (optional)
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python server.py
+```
+
+Set `KAFKA_CONFIG_FILE` to an absolute path to `kafka.properties` to initialize automatically, or invoke `kafka_initialize_connection` from the client. This host-side file uses `localhost:9092`. For manual inspection, use `mcp dev server.py`.
+
+## Stop / reset
+
+```bash
+docker compose down
+```
+
+Use `docker compose down -v` only if you intend to delete all local Kafka data.
+
+## Security
+
+Development only: plaintext Kafka and unauthenticated MCP. Keep ports local. The original write/delete tools are enabled; do not connect this deployment to production or expose it to untrusted clients. For production use authenticated transport, TLS, Kafka ACLs, a maintained MCP SDK, audit logs, read-only credentials for searches and data redaction. Kafka connection settings for SASL/SSL must use kafka-python option names, e.g. `security_protocol`, `sasl_mechanism`, `sasl_plain_username`, `sasl_plain_password`, and `ssl_cafile`. Do not commit credentials.
+
+## Files
+
+- `docker-compose.yml`: Kafka and MCP services, listener configuration, health checks and persistence
+- `Dockerfile`: Python runtime
+- `kafka.docker.properties`: container broker connection
+- `kafka.properties`: original host broker connection
+- `server.py`: MCP tools, resources, prompts and transport configuration
+- `kafka_utils.py`: original Kafka operations
+- `kafka_search.py`: bounded read-only searches
+- `scripts/smoke_test.py`: HTTP integration smoke test
+
+## Resources
+
+- [Original project](https://github.com/Joel-hanson/kafka-mcp-server)
+- [MCP protocol](https://modelcontextprotocol.io/)
+- [Python MCP SDK](https://github.com/modelcontextprotocol/python-sdk)

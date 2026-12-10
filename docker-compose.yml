@@ -32,17 +32,17 @@ services:
   kafka-mcp:
     build: .
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:8888:8888"
     environment:
       KAFKA_CONFIG_FILE: /app/kafka.docker.properties
       MCP_TRANSPORT: streamable-http
       MCP_HOST: 0.0.0.0
-      MCP_PORT: "8000"
+      MCP_PORT: "8888"
     depends_on:
       kafka:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), timeout=3).close()"]
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8888), timeout=3).close()"]
       interval: 10s
       timeout: 5s
       retries: 5

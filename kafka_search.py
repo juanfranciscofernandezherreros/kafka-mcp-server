@@ -74,7 +74,8 @@ def search_messages(
         client_id=config.get("client.id", "kafka-mcp") + "-search",
         group_id=None, enable_auto_commit=False,
         allow_auto_create_topics=False, auto_offset_reset="none",
-        request_timeout_ms=10000, api_version_auto_timeout_ms=5000,
+        request_timeout_ms=15000, session_timeout_ms=6000,
+        heartbeat_interval_ms=2000, api_version_auto_timeout_ms=5000,
         **settings,
     )
     try:

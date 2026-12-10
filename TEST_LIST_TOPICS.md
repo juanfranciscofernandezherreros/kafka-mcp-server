@@ -50,7 +50,7 @@ El BAT realiza automáticamente:
 4. Espera a que MCP responda y verifica la variable SSL dentro del contenedor.
 5. Invoca kafka_list_topics a través de MCP Streamable HTTP e imprime todos los nombres visibles según tus permisos.
 
-El MCP permanece en ejecución en http://localhost:8888/mcp. Es de solo lectura y solo realiza GET al REST Proxy corporativo; no crea, elimina ni modifica topics.
+El MCP permanece en ejecución en http://localhost:8888/mcp. El listado y recuento son exclusivamente GET y no modifican topics. Las nuevas lecturas usan consumidores temporales y la publicación está desactivada por defecto.
 
 ## 3. Contar mensajes de todos los topics (nuevo BAT)
 
@@ -104,6 +104,114 @@ La estimación es la suma de end_offset - beginning_offset de cada partición, n
 Si algún endpoint no existe, está prohibido (403/404), devuelve datos inválidos o no responde, se muestra N/A para ese topic y se continúa con los demás. En ese caso se muestra un subtotal conocido, nunca un total global ficticio, y el BAT termina con código 1. Un topic vacío correctamente medido devuelve 0. Se utiliza un presupuesto aproximado de 90 segundos por topic; la herramienta de lote MCP tiene 90 segundos para todo el lote y puede devolver status partial. El BAT consulta individualmente para evitar ese límite global. Los tiempos de red pueden superar el presupuesto.
 
 El REST Proxy debe permitir los endpoints de particiones y offsets v2. Haber listado los topics no demuestra que esas rutas estén habilitadas. Si no lo están, se necesita acceso autorizado a esos endpoints o una alternativa de administración Kafka.
+
+
+## Funcionalidades avanzadas y BAT individuales
+
+El MCP mantiene el modo REST que funciona en Windows. Actualiza con git pull, conserva tu .env y ejecuta el BAT elegido desde PowerShell. Todos usan listar_topics.bat como arranque común, con el diagnóstico Java anterior, Docker sin build ni pull y la configuración SSL que ya tenías. Si utilizabas una excepción SSL autorizada, puedes añadir --ignore-ssl a cualquiera. No se instala ningún paquete, npx, Maven ni herramienta en Windows.
+
+### Menú central
+
+~~~powershell
+.\kafka_menu.bat
+~~~
+
+Con una excepción SSL autorizada:
+
+~~~powershell
+.\kafka_menu.bat --ignore-ssl
+~~~
+
+El menú ofrece todas las operaciones. Los BAT individuales abren la operación directamente y solicitan sus argumentos, por lo que no es necesario pasar JSON por la línea de comandos. Para los argumentos JSON key/value, una cadena debe ir entre comillas dobles (por ejemplo "123"); un objeto se introduce como {"id":123}; null representa nulo. Pulsa Enter en argumentos opcionales para usar el valor predeterminado.
+
+| BAT | Herramienta MCP | Operación |
+| --- | --- | --- |
+| listar_topics.bat | kafka_list_topics | Listado |
+| contar_mensajes.bat | kafka_count_messages por topic | Recuento progresivo de todos |
+| contar_topic.bat | kafka_count_messages | Recuento de un topic |
+| ver_particiones.bat | kafka_get_topic_partitions | Particiones y offsets |
+| leer_mensajes.bat | kafka_get_latest_messages | Leer ventana reciente |
+| buscar_por_clave.bat | kafka_search_by_key | Clave JSON exacta |
+| buscar_por_campo.bat | kafka_search_by_field | Campo JSON, admite rutas como order.id |
+| buscar_por_texto.bat | kafka_search_by_text | Texto dentro del valor |
+| buscar_por_fecha.bat | kafka_search_by_date | Filtrar por fecha, con timestamp del broker o del payload |
+| leer_por_offset.bat | kafka_get_message | Partición y offset exactos |
+| exportar_mensajes.bat | kafka_export_messages | Exportación JSON o CSV |
+| listar_schemas.bat | kafka_list_schemas | Subjects del registry |
+| consultar_schema.bat | kafka_get_schema | Subject y versión |
+| versiones_schema.bat | kafka_schema_versions | Versiones disponibles |
+| comparar_schemas.bat | kafka_compare_schemas | Diferencias estructurales |
+| configuracion_topic.bat | kafka_get_topic_config | Configuración REST v3 |
+| listar_consumidores.bat | kafka_list_consumer_groups | Grupos REST v3 |
+| consumer_lag.bat | kafka_get_consumer_lag | Lag de un grupo REST v3 |
+| ritmo_publicacion.bat | kafka_get_message_rate | Crecimiento de offsets por segundo |
+| monitorizar_kafka.bat | kafka_monitor | Recuento y dashboard HTML |
+| generar_dummy_avro.bat | kafka_generate_dummy | Key/value sintéticos |
+| validar_avro.bat | kafka_validate_avro | Validación de subconjunto Avro |
+| publicar_avro.bat | kafka_send_avro_message | Publicación explícita de un registro |
+
+Ejemplos (si no necesitas la excepción SSL, omite ese parámetro):
+
+~~~powershell
+.\leer_mensajes.bat --ignore-ssl
+.\buscar_por_campo.bat --ignore-ssl
+.\listar_schemas.bat --ignore-ssl
+.\monitorizar_kafka.bat --ignore-ssl
+~~~
+
+### Lectura y búsqueda: alcance real
+
+Las lecturas utilizan REST Proxy v2, con un consumidor temporal de nombre aleatorio, asignación manual de particiones, seek y auto.commit.enable=false. No utilizan grupos de aplicaciones ni confirman offsets. Crean y eliminan una instancia temporal en el REST Proxy: no son peticiones exclusivamente GET. Si la eliminación falla, se informa en cleanup_warning; un timeout puede dejar una instancia hasta su caducidad.
+
+Los valores predeterminados son format=avro, limit=10 y scan_offsets=1000 por partición. Puedes elegir json, binary, jsonschema o protobuf si corresponde a la serialización real. Binary se devuelve codificado según REST Proxy. Máximo 100 resultados, 10.000 offsets por partición de ventana, aproximadamente 10.000 registros inspeccionados y presupuesto de 85 segundos más limpieza. La consulta puede detenerse por tiempo, tamaño de respuesta, límite o polls vacíos.
+
+El resultado indica complete, stop_reason y offset_ranges. Un resultado parcial, vacío o sin coincidencias no prueba que el evento no exista fuera de la ventana. La consulta de últimos mensajes usa timestamps cuando existen; si no existen, utiliza offsets de cada partición y no garantiza orden cronológico global.
+
+Para buscar entre fechas, introduce start y end en ISO 8601 con zona horaria (por ejemplo 2026-01-01T00:00:00Z). El intervalo incluye start y excluye end. REST v2 normalmente no devuelve timestamps del broker; en ese caso indica opcionalmente timestamp_field, por ejemplo event.createdAt, si el mensaje contiene una fecha ISO 8601 con zona o milisegundos Unix. Si faltan timestamps, la búsqueda informa de resultado parcial; nunca inventa fechas.
+
+Se necesita permiso de lectura y creación de consumidores temporales, además de acceso a particiones y offsets. REST Proxy mantiene consumidores en una instancia concreta: si el ingress reparte llamadas sin afinidad, puede fallar con 404. No se siguen URLs de otro origen ni se intenta acceder a hosts internos devueltos por el servidor. No cambies permisos o rutas sin autorización.
+
+### Schema Registry y administración v3
+
+Añade al .env local las URLs autorizadas que ya utilizas en devtools-kafka. No las subas al repositorio.
+
+~~~dotenv
+KAFKA_SCHEMA_REGISTRY_URL=https://TU-SCHEMA-REGISTRY/apis/ccompat/v7/subjects
+KAFKA_ADMIN_CLUSTER_URL=https://TU-REST-PROXY/kafka/v3/clusters/TU-CLUSTER-ID
+KAFKA_ENABLE_WRITE=false
+KAFKA_WRITE_TOPICS=
+~~~
+
+La URL del registry puede terminar en /subjects o indicar su base. Usa la URL completa del recurso de clúster v3 que realmente exponga tu entorno; no se puede deducir con fiabilidad del endpoint v2 /topics. Schema Registry y v3 son opcionales: no afectan a las operaciones de listado o recuento actuales. Los endpoints nuevos pueden devolver 401, 403 o 404 si no están habilitados. No se han añadido credenciales ni autenticación adicional.
+
+El mismo ajuste TLS/proxy autorizado se utiliza para los endpoints configurados. No desactives la verificación si no está autorizado también para esos servicios.
+
+Para consultar un esquema, introduce el subject exacto (por ejemplo orders-value) y la versión (por defecto latest). La comparación informa campos superiores añadidos, eliminados, modificados y esquemas completos; no certifica compatibilidad evolutiva.
+
+El generador/validador usa los subjects topic-key y topic-value. Es un subconjunto conservador de Avro JSON sin dependencias: primitivas, records, arrays, maps, enums y uniones simples con envoltorio JSON. No es un motor Avro completo; rechaza tipos lógicos, referencias externas, recursión y tipos no soportados (como fixed/bytes). Los esquemas complejos pueden necesitar el motor Avro de devtools-kafka. No se registra ningún esquema al generar o validar.
+
+### Publicación Avro (desactivada por defecto)
+
+Solo en un entorno de prueba autorizado: establece KAFKA_ENABLE_WRITE=true y KAFKA_WRITE_TOPICS con nombres exactos separados por comas. No se aceptan comodines. Después ejecuta publicar_avro.bat. El cliente solicita topic, key, value y la confirmación literal PUBLICAR seguida del nombre del topic. El servidor comprueba de nuevo la opción, la lista permitida y la confirmación; valida el subconjunto Avro y envía un único registro por REST Proxy usando los esquemas actuales. El REST Proxy podría registrar/escribir esquemas como parte de su operación según configuración. Nunca se publica automáticamente al generar, validar o leer.
+
+Si una publicación falla o se pierde la respuesta, comprueba el broker antes de reintentar: el estado puede ser incierto. Vuelve a KAFKA_ENABLE_WRITE=false y recrea el MCP al terminar. Mantén el endpoint local y no habilites publicaciones en producción.
+
+### Exportación y monitorización
+
+Los BAT de exportación y monitorización guardan archivos en exports/ en tu repositorio de Windows. La carpeta está ignorada por Git excepto su marcador. Las exportaciones JSON/CSV contienen datos reales y pueden ser parciales: no las compartas ni subas a Git sin autorización. El HTML del dashboard es estático y no usa recursos de Internet; muestra recuentos estimados de topics y estado parcial si corresponde. Ábrelo localmente en el navegador. El ritmo de publicación es la diferencia entre offsets finales en dos muestras, no una métrica exacta de eventos. Consumer lag y configuración de topics requieren REST v3. La herramienta de monitorización tiene el mismo límite de tiempo de lote que kafka_count_all_topics; para un clúster grande usa contar_mensajes.bat.
+
+### Pruebas sin infraestructura corporativa
+
+Con Docker arrancado y actualizado por cualquiera de los BAT, ejecuta:
+
+~~~powershell
+docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp python /app/scripts/test_rest_compat.py
+docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp python /app/scripts/test_rest_features.py
+~~~
+
+Usan servidores HTTP simulados locales. Comprueban offsets, búsqueda y ciclo del consumidor, ausencia de commits, timestamps no disponibles, Avro básico, registro, exportación, argumentos inválidos y publicación desactivada. No publican mensajes reales. Las pruebas nuevas están preparadas; su ejecución local y la validación real de las nuevas rutas quedan pendientes. El listado que ya funcionaba conserva la misma configuración REST.
+
+Referencias: [Confluent REST Proxy v2/v3](https://docs.confluent.io/platform/current/kafka-rest/api.html), [Schema Registry API](https://docs.confluent.io/platform/current/schema-registry/develop/api.html).
 
 ## 4. Resultado esperado del listado sin recuento
 
@@ -199,4 +307,4 @@ La prueba local crea y elimina un topic temporal y verifica la búsqueda por cla
 
 El modo local puede requerir una descarga de dependencias para construir su imagen; no es necesaria para el BAT REST. Mantén los puertos locales y no publiques credenciales.
 
-**Estado:** el usuario ha confirmado el listado de topics. El nuevo recuento y su BAT necesitan validarse desde la red corporativa con los endpoints de offsets. Los nombres de ejemplo no corresponden a topics consultados.
+**Estado:** el usuario confirmó el listado de topics. El recuento y las funcionalidades avanzadas necesitan validarse con los permisos y endpoints de su red corporativa. Los nombres de ejemplo no corresponden a topics consultados.

@@ -1,3 +1,8 @@
+rest.proxy.url=https://rft-confluent-cito-rest-rft-dev-bec.ingress.cph01.ocp.six-group.net/topics
+schema.registry.url=https://apicurio-registry-cit-kaas-int.ingress.cph01.ocp.six-group.net/apis/ccompat/v7/subjects
+schema.url.prefix=/versions/latest
+ignore.ssl=true
+
 # Prueba de listar topics de Kafka mediante MCP
 
 Guía específica para Windows (PowerShell o CMD), sin Inspector, Node.js, npm ni Python instalado en el host. Usa el SDK MCP existente dentro de Docker. El objetivo es validar kafka_list_topics sobre el endpoint Streamable HTTP real.

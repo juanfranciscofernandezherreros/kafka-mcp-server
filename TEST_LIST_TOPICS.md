@@ -1,227 +1,135 @@
-rest.proxy.url=https://rft-confluent-cito-rest-rft-dev-bec.ingress.cph01.ocp.six-group.net/topics
-schema.registry.url=https://apicurio-registry-cit-kaas-int.ingress.cph01.ocp.six-group.net/apis/ccompat/v7/subjects
-schema.url.prefix=/versions/latest
-ignore.ssl=true
+# Listar todos los topics del Kafka corporativo mediante MCP
 
-# Prueba de listar topics de Kafka mediante MCP
+Esta guía utiliza el Kafka REST Proxy que has indicado, no el broker Kafka local. El MCP realiza una petición HTTP GET al endpoint de topics y devuelve todos los nombres que la API permite consultar, ordenados y sin duplicados. No crea ni elimina topics, no publica mensajes y no necesita Schema Registry para esta operación.
 
-Guía específica para Windows (PowerShell o CMD), sin Inspector, Node.js, npm ni Python instalado en el host. Usa el SDK MCP existente dentro de Docker. El objetivo es validar kafka_list_topics sobre el endpoint Streamable HTTP real.
+## 1. Configuración local (Windows)
 
-## 1. Arrancar y comprobar servicios
-
-Desde el directorio del repositorio:
+Actualiza tu repositorio:
 
 ```powershell
 git pull
-docker-compose up -d
-docker-compose ps
 ```
 
-Si tienes Docker Compose v2, puedes sustituir docker-compose por docker compose. Espera a que kafka y kafka-mcp estén healthy. Si necesitas reconstruir la imagen, utiliza docker-compose up -d --build. Si falla la descarga de paquetes por SSL, consulta [Build troubleshooting](README.md#build-troubleshooting). No necesitas cambiar las directivas de PowerShell.
+Crea o edita el fichero .env en la raíz (junto a docker-compose.yml). Si ya tienes PIP_TRUSTED_HOST u otras variables, consérvalas. El fichero .env está ignorado por Git.
 
-| Servicio | Dirección |
+```dotenv
+KAFKA_REST_TOPICS_URL=https://TU-REST-PROXY-CORPORATIVO/topics
+KAFKA_REST_IGNORE_SSL=false
+```
+
+Sustituye el valor de KAFKA_REST_TOPICS_URL por la URL completa que habías indicado en rest.proxy.url, incluyendo /topics. No añadas /topics por segunda vez. Las direcciones corporativas no se incluyen en esta versión del documento porque el repositorio es público; las versiones antiguas todavía pueden contenerlas.
+
+La configuración anterior del fichero se corresponde con:
+
+| Propiedad original | Configuración nueva |
 | --- | --- |
-| Kafka desde Windows | localhost:9092 |
-| Kafka dentro de Docker | kafka:29092 |
-| MCP desde Windows | http://localhost:8888/mcp |
+| rest.proxy.url | KAFKA_REST_TOPICS_URL |
+| ignore.ssl | KAFKA_REST_IGNORE_SSL |
+| schema.registry.url | No se necesita para listar topics |
+| schema.url.prefix | No se necesita para listar topics |
 
-## 2. Listar topics directamente en Kafka (referencia)
+Por defecto se verifica el certificado HTTPS del REST Proxy. Si no puedes instalar certificados y tu organización permite expresamente desactivar la verificación, cambia KAFKA_REST_IGNORE_SSL a true en el .env. Esto reduce la seguridad de la conexión; no es necesario para MCP local. PIP_TRUSTED_HOST es una variable distinta, usada solamente durante la instalación de paquetes Python. No publiques tu .env ni credenciales.
 
-```powershell
-docker-compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --list
-```
+Conéctate a la red corporativa o VPN autorizada si el endpoint lo requiere. No se ha configurado autenticación adicional (tokens, SSO, mTLS), ya que no se han proporcionado esos requisitos. Si el proxy responde 401/403, consulta la configuración de acceso autorizada.
 
-Resultado esperado: lista de topics existentes. En un clúster nuevo puede estar vacía. Este comando consulta Kafka directamente; todavía no valida MCP.
+## 2. Arrancar solo el MCP REST
 
-## 3. Prueba automática de solo lectura
-
-Copia el script al contenedor que ya está en ejecución:
+Si el MCP local anterior está funcionando en el puerto 8888, detén únicamente ese servicio:
 
 ```powershell
-docker-compose cp scripts/test_list_topics.py kafka-mcp:/tmp/test_list_topics.py
-docker-compose exec -T kafka-mcp python /tmp/test_list_topics.py --read-only
+docker-compose stop kafka-mcp
 ```
 
-Estos mismos comandos sirven en CMD. Si tu versión de Compose no soporta cp, ejecuta docker-compose ps -q kafka-mcp, copia el ID y ejecuta docker cp scripts/test_list_topics.py ID:/tmp/test_list_topics.py (sustituyendo ID por el valor real).
-
-El script inicializa una sesión MCP, descubre kafka_list_topics y llama a la herramienta con argumentos vacíos. Valida el formato, el orden alfabético, la ausencia de nombres duplicados y los metadatos de particiones/réplicas.
-
-Ejemplo de resultado (puede haber cero topics):
-
-```text
-[OK] MCP connection and tool discovery
-[OK] Initial listing: 1 topic(s)
-  orders: partitions=3, replication=1
-PASS: kafka_list_topics (read-only)
-```
-
-Comprueba el código de salida inmediatamente después:
-
-PowerShell: `$LASTEXITCODE`
-
-CMD: `echo %ERRORLEVEL%`
-
-Resultado esperado: 0. No crea ni elimina ningún topic.
-
-## 4. Prueba automática completa
-
-Solo en tu clúster local de desarrollo, con el script copiado en el paso anterior:
+Arranca el nuevo modo con un proyecto Compose independiente:
 
 ```powershell
-docker-compose exec -T kafka-mcp python /tmp/test_list_topics.py
+docker-compose -p kafka-rest -f docker-compose.rest.yml up -d --build
+docker-compose -p kafka-rest -f docker-compose.rest.yml ps
 ```
 
-Esta prueba:
+Se levanta únicamente kafka-mcp. No se necesita un broker local ni acceder al puerto 9092. El endpoint MCP es http://localhost:8888/mcp. Los puertos se publican solo en loopback. En Compose v2 puedes usar docker compose en lugar de docker-compose.
 
-1. Conecta al MCP real y descubre las herramientas necesarias.
-2. Guarda el listado inicial de topics.
-3. Crea dos topics temporales únicos con 1 y 3 particiones, ambos con factor de replicación 1.
-4. Consulta repetidamente kafka_list_topics hasta verificar ambos topics y sus metadatos.
-5. Comprueba que los topics preexistentes siguen presentes.
-6. Elimina únicamente los topics temporales que creó y verifica que ya no aparecen.
-7. Devuelve PASS y código 0 solo si finaliza correctamente, incluida la limpieza.
+Si el build falla por SSL al descargar dependencias, consulta [Build troubleshooting](README.md#build-troubleshooting). La variable KAFKA_REST_IGNORE_SSL solo afecta a las consultas del REST Proxy, no a pip.
 
-Ejemplo de salida esperada (los nombres llevan un sufijo aleatorio):
+## 3. Obtener todos los topics mediante MCP
 
-```text
-[OK] MCP connection and tool discovery
-[OK] Initial listing: 0 topic(s)
-[OK] Create requested: mcp-list-test-<id>-a
-[OK] Create requested: mcp-list-test-<id>-b
-[OK] Both test topics listed with correct metadata
-  mcp-list-test-<id>-a: partitions=1, replication=1
-  mcp-list-test-<id>-b: partitions=3, replication=1
-[OK] Pre-existing topics still listed
-[OK] Test topics removed
-PASS: kafka_list_topics (create, list, metadata, cleanup)
-```
+No necesitas Node.js, npm, Inspector ni instalar Python en Windows.
 
-La propagación de metadatos y la eliminación se comprueban con reintentos y un presupuesto de 30 segundos por fase, más la latencia de las llamadas. Evita crear o eliminar otros topics durante la prueba. Si se interrumpe el script, falla la red o no se recibe la respuesta de creación, puede quedar algún topic temporal. Revisa los logs y elimina manualmente solo los nombres de prueba que correspondan a tu ejecución.
-
-## 5. Prueba manual paso a paso
-
-Si prefieres realizar cada operación manualmente, ejecuta:
+PowerShell:
 
 ```powershell
-docker-compose cp scripts/manual_mcp.py kafka-mcp:/tmp/manual_mcp.py
-docker-compose exec kafka-mcp python /tmp/manual_mcp.py
+Get-Content -Raw .\scripts\list_rest_topics.py | docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp python -
+$LASTEXITCODE
 ```
 
-Cuando aparezca MCP>, escribe el nombre de la herramienta y pulsa Enter. Después introduce el JSON en una sola línea. No copies los prefijos MCP> ni JSON arguments.
+CMD:
 
-### 5.1. Listar antes de crear
+```cmd
+docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp python - < scripts\list_rest_topics.py
+echo %ERRORLEVEL%
+```
+
+El script abre una sesión MCP Streamable HTTP, descubre la herramienta kafka_list_topics y la invoca con argumentos vacíos. Imprime todos los nombres recibidos, sin límite de resultados impuesto por el cliente, y su cantidad total.
+
+Ejemplo ficticio de salida esperada:
 
 ```text
-MCP> kafka_list_topics
-JSON arguments [{}]> {}
+Total topics: 3
+customers
+orders
+payments
+PASS: kafka_list_topics via REST Proxy
 ```
 
-Ejemplo de respuesta:
+El código de salida debe ser 0. Si la API devuelve una lista vacía correctamente, el total será 0. Si la API falla, el script termina con error en lugar de presentar una lista vacía como resultado válido.
 
-```text
-Topics in Kafka cluster:
-• orders (partitions: 3, replication: 1)
-```
-
-Si no hay topics, la respuesta esperada es:
-
-```text
-No topics found in the Kafka cluster.
-```
-
-### 5.2. Crear dos topics de prueba
-
-Elige nombres que no aparezcan en el listado inicial. Cambia los nombres de ejemplo si ya existen y utiliza los nuevos en los pasos siguientes.
-
-```text
-MCP> kafka_create_topic
-JSON arguments [{}]> {"name":"mcp-list-manual-a","partitions":1,"replication_factor":1}
-```
-
-```text
-MCP> kafka_create_topic
-JSON arguments [{}]> {"name":"mcp-list-manual-b","partitions":3,"replication_factor":1}
-```
-
-Comprueba status success para ambos.
-
-### 5.3. Volver a listar
-
-```text
-MCP> kafka_list_topics
-JSON arguments [{}]> {}
-```
-
-Resultado esperado (junto a los topics que ya existían):
-
-```text
-• mcp-list-manual-a (partitions: 1, replication: 1)
-• mcp-list-manual-b (partitions: 3, replication: 1)
-```
-
-Si no aparecen inmediatamente, repite el listado unos segundos después. Contrasta los nombres con el comando Kafka del paso 2, ejecutado en otra consola.
-
-### 5.4. Consultar el detalle
-
-```text
-MCP> kafka_get_topic_info
-JSON arguments [{}]> {"name":"mcp-list-manual-b"}
-```
-
-Comprueba partition_count = 3, replication_factor = 1 y tres entradas de partición.
-
-### 5.5. Eliminar solo los topics creados para la prueba
-
-```text
-MCP> kafka_delete_topic
-JSON arguments [{}]> {"name":"mcp-list-manual-a"}
-Confirm topic deletion (yes/no): yes
-```
-
-```text
-MCP> kafka_delete_topic
-JSON arguments [{}]> {"name":"mcp-list-manual-b"}
-Confirm topic deletion (yes/no): yes
-```
-
-Confirma únicamente si son los topics que has creado tú. No borres topics preexistentes.
-
-### 5.6. Listado final
-
-```text
-MCP> kafka_list_topics
-JSON arguments [{}]> {}
-```
-
-Los dos topics de prueba ya no deben aparecer, aunque la eliminación puede tardar unos instantes. Los topics anteriores deben seguir presentes. Escribe exit para cerrar el cliente.
-
-## 6. Diagnóstico
+Para guardar el resultado en Windows:
 
 ```powershell
-docker-compose ps
-docker-compose logs --tail=100 kafka
-docker-compose logs --tail=100 kafka-mcp
+Get-Content -Raw .\scripts\list_rest_topics.py | docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp python - | Tee-Object -FilePath topics.txt
+```
+
+Mantén el fichero topics.txt en local; puede contener información interna.
+
+## 4. Prueba interactiva opcional
+
+```powershell
+docker-compose -p kafka-rest -f docker-compose.rest.yml cp scripts/manual_mcp.py kafka-mcp:/tmp/manual_mcp.py
+docker-compose -p kafka-rest -f docker-compose.rest.yml exec kafka-mcp python /tmp/manual_mcp.py
+```
+
+Escribe kafka_list_topics, pulsa Enter y después introduce {}. La respuesta será JSON con status, count y topics. Escribe exit para salir.
+
+## 5. Diagnóstico
+
+```powershell
+docker-compose -p kafka-rest -f docker-compose.rest.yml logs --tail=100 kafka-mcp
 ```
 
 | Error | Qué revisar |
 | --- | --- |
-| Connection refused | Que kafka-mcp esté healthy y utilice el puerto 8888. |
-| Not connected to Kafka | KAFKA_CONFIG_FILE y kafka.docker.properties; debe apuntar a kafka:29092. |
-| Error listing topics | Logs de Kafka y MCP, y el listado directo del paso 2. |
-| El listado está vacío | Puede ser correcto si aún no existen topics. Ejecuta la prueba completa para verificarlo. |
-| Timeout o metadatos incorrectos | Estado del broker, creación/eliminación pendiente y logs. |
-| SSL durante build | Sigue las instrucciones del README para tu entorno. No necesitas certificados para el MCP local. |
-| El cliente no encuentra el script | Comprueba que hiciste git pull y docker-compose cp. |
+| KAFKA_REST_TOPICS_URL not set | Nombre y contenido del .env. |
+| Connection refused / timeout | Acceso desde Docker Desktop, VPN, DNS y proxy corporativos. |
+| CERTIFICATE_VERIFY_FAILED | Confianza TLS del REST Proxy; consulta la política corporativa antes de activar la excepción SSL. |
+| HTTP 401 / 403 | Permisos o autenticación requeridos por el REST Proxy. |
+| HTTP 404 | Comprueba que has usado la URL completa del endpoint /topics. |
+| Unexpected topics response | El servidor no devolvió el JSON esperado del REST Proxy. |
+| Not the read-only REST MCP | Comprueba que estás usando docker-compose.rest.yml y no el MCP del broker local. |
 
-## 7. Criterios de aceptación
+El adaptador admite el array de nombres de REST Proxy v2 y el formato de objetos de v3 con paginación del mismo origen. Ante una respuesta no reconocida, un límite técnico o una página fallida, devuelve un error y no simula un listado completo. Solo puede listar los topics visibles con tus permisos. No consulta Schema Registry.
 
-- [ ] Kafka responde al listado directo.
-- [ ] MCP inicializa correctamente la sesión.
-- [ ] kafka_list_topics aparece entre las herramientas.
-- [ ] La prueba de solo lectura devuelve PASS y código 0.
-- [ ] Los dos topics temporales aparecen con sus particiones y réplicas correctas.
-- [ ] Los topics preexistentes permanecen.
-- [ ] Los topics temporales desaparecen tras la limpieza.
-- [ ] La prueba completa devuelve PASS y código 0.
+## 6. Detener o volver al Kafka local
 
-Los resultados de esta guía son esperados. La ejecución contra Docker debe realizarse en tu entorno. No es necesario reconstruir la imagen si los servicios ya están funcionando y solo vas a copiar los scripts.
+```powershell
+docker-compose -p kafka-rest -f docker-compose.rest.yml down
+```
+
+Para volver al broker local:
+
+```powershell
+docker-compose up -d
+```
+
+Las pruebas de creación, publicación, búsqueda y eliminación del broker local siguen documentadas en [TESTING.md](TESTING.md). No las ejecutes contra el clúster corporativo.
+
+La conexión real con la infraestructura corporativa debe comprobarse desde tu equipo. Los resultados de ejemplo no corresponden a una consulta ejecutada contra tu clúster.

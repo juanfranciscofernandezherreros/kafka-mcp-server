@@ -10,7 +10,8 @@ from pathlib import Path
 from rest_features import build_tools
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
-from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, HTTPCookieProcessor, ProxyHandler, Request, build_opener
+from http.cookiejar import CookieJar
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -60,7 +61,7 @@ def rest_opener(ignore_ssl=False, proxy_mode="environment"):
     # Java's HttpClient uses its default ProxySelector; Python normally honors
     # environment proxy settings. Allow explicit direct routing when approved.
     proxy = ProxyHandler({}) if proxy_mode == "direct" else ProxyHandler()
-    return build_opener(proxy, NoRedirect(), HTTPSHandler(context=context))
+    return build_opener(proxy, NoRedirect(), HTTPSHandler(context=context), HTTPCookieProcessor(CookieJar()))
 
 def get_json(opener, url, deadline=None):
     timeout = 30
@@ -75,7 +76,10 @@ def get_json(opener, url, deadline=None):
         raw = response.read(16 * 1024 * 1024 + 1)
     if len(raw) > 16 * 1024 * 1024:
         raise ValueError("REST response exceeds 16 MiB")
-    return json.loads(raw)
+    try:
+        return json.loads(raw)
+    except (ValueError, UnicodeError) as exc:
+        raise ValueError("HTTP response is not valid JSON; check the configured REST endpoint") from exc
 
 
 def fetch_topics(url, ignore_ssl=False, proxy_mode="environment", deadline=None):
@@ -158,7 +162,18 @@ def child_url(base, *segments):
 
 def describe_error(exc):
     if isinstance(exc, HTTPError):
-        return f"REST Proxy HTTP {exc.code}: {exc.reason}"
+        code = None
+        try:
+            raw = exc.read(65536)
+            body = json.loads(raw)
+            if isinstance(body, dict) and type(body.get("error_code")) is int:
+                code = body["error_code"]
+        except (ValueError, OSError):
+            pass
+        finally:
+            exc.close()
+        suffix = f" (Kafka error_code={code})" if code is not None else ""
+        return f"HTTP {exc.code}: {exc.reason}{suffix}"
     if isinstance(exc, URLError):
         return f"REST Proxy connection error: {exc.reason}"
     return str(exc)

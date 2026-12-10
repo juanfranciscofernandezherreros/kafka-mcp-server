@@ -2,7 +2,7 @@
 
 Guía de validación local en Windows (PowerShell y CMD). El objetivo es comprobar Docker, la conexión Kafka, el protocolo MCP y la búsqueda real de eventos. Los resultados indicados son esperados, no resultados de una ejecución ya realizada.
 
-Para validar específicamente el listado de topics, consulta [TEST_LIST_TOPICS.md](TEST_LIST_TOPICS.md), con prueba automática de solo lectura, prueba completa y pasos manuales.
+Para listar topics del REST Proxy corporativo, consulta [TEST_LIST_TOPICS.md](TEST_LIST_TOPICS.md). Las pruebas de este documento utilizan el broker local, no el clúster corporativo.
 
 ## 1. Requisitos
 

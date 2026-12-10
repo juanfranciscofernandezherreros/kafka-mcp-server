@@ -2,6 +2,8 @@
 
 Esta guía utiliza el Kafka REST Proxy que has indicado, no el broker Kafka local. El MCP realiza una petición HTTP GET al endpoint de topics y devuelve todos los nombres que la API permite consultar, ordenados y sin duplicados. No crea ni elimina topics, no publica mensajes y no necesita Schema Registry para esta operación.
 
+**IMPORTANTE: esta prueba se realiza únicamente con Docker Desktop, Docker Compose y PowerShell (o CMD). NO ejecutar npx, npm ni MCP Inspector. No instalar Node.js ni Python en Windows, ni cambiar las directivas de ejecución. Python ya está instalado dentro del contenedor.**
+
 ## 1. Configuración local (Windows)
 
 Actualiza tu repositorio:
@@ -53,7 +55,7 @@ Si el build falla por SSL al descargar dependencias, consulta [Build troubleshoo
 
 ## 3. Obtener todos los topics mediante MCP
 
-No necesitas Node.js, npm, Inspector ni instalar Python en Windows.
+Este es el comando principal de la prueba. Se ejecuta directamente en PowerShell, desde la raíz del repositorio. No requiere instalar ni ejecutar ningún programa adicional en Windows. El script utiliza el Python del contenedor y llama al MCP real por HTTP.
 
 PowerShell:
 
@@ -91,7 +93,7 @@ Get-Content -Raw .\scripts\list_rest_topics.py | docker-compose -p kafka-rest -f
 
 Mantén el fichero topics.txt en local; puede contener información interna.
 
-## 4. Prueba interactiva opcional
+## 4. Prueba manual opcional desde Docker (sin Inspector)
 
 ```powershell
 docker-compose -p kafka-rest -f docker-compose.rest.yml cp scripts/manual_mcp.py kafka-mcp:/tmp/manual_mcp.py

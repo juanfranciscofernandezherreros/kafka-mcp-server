@@ -77,6 +77,61 @@ class RestTopicsTest(unittest.TestCase):
         ]
         self.assertEqual(rest_server.fetch_topics(self.base, proxy_mode="direct"), ["a", "z"])
 
+    def count_env(self):
+        return patch.dict(os.environ, {"KAFKA_REST_TOPICS_URL": self.base,
+                                       "KAFKA_REST_PROXY_MODE": "direct",
+                                       "KAFKA_REST_IGNORE_SSL": "false"})
+
+    def test_count_multiple_partitions_and_empty_partition(self):
+        self.server.responses = [
+            (200, [{"partition": 2}, {"partition": 0}]),
+            (200, {"beginning_offset": 100, "end_offset": 150}),
+            (200, {"beginning_offset": 500, "end_offset": 500}),
+        ]
+        with self.count_env():
+            data = rest_server.count_topic("orders")
+        self.assertEqual(data["status"], "success")
+        self.assertEqual(data["estimated_messages"], 50)
+        self.assertEqual(data["partition_count"], 2)
+        self.assertEqual([r[1] for r in self.server.requests],
+                         ["/topics/orders/partitions",
+                          "/topics/orders/partitions/0/offsets",
+                          "/topics/orders/partitions/2/offsets"])
+
+    def test_denied_offset_is_not_zero(self):
+        self.server.responses = [(200, [{"partition": 0}]), (403, {})]
+        with self.count_env():
+            data = rest_server.count_topic("orders")
+        self.assertEqual(data["status"], "error")
+        self.assertIsNone(data["estimated_messages"])
+        self.assertIn("403", data["message"])
+
+    def test_invalid_offset_is_not_zero(self):
+        self.server.responses = [(200, [{"partition": 0}]),
+                                 (200, {"beginning_offset": 20, "end_offset": 10})]
+        with self.count_env():
+            data = rest_server.count_topic("orders")
+        self.assertEqual(data["status"], "error")
+        self.assertIsNone(data["estimated_messages"])
+
+    def test_all_topics_partial_and_subtotal(self):
+        self.server.responses = [(200, ["a", "b"]),
+                                 (200, [{"partition": 0}]),
+                                 (200, {"beginning_offset": 5, "end_offset": 15}),
+                                 (404, {})]
+        with self.count_env():
+            data = rest_server.count_all_topics()
+        self.assertEqual(data["status"], "partial")
+        self.assertEqual(data["known_subtotal"], 10)
+        self.assertIsNone(data["estimated_messages"])
+        self.assertEqual(data["counted_topics"], 1)
+
+    def test_invalid_topic_cannot_change_path(self):
+        with self.count_env():
+            data = rest_server.count_topic("..")
+        self.assertEqual(data["status"], "error")
+        self.assertEqual(self.server.requests, [])
+
     def test_ssl_context_respects_explicit_opt_in(self):
         # Capture the actual SSL context while using a local HTTP mock.
         original = rest_server.HTTPSHandler

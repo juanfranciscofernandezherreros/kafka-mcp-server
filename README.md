@@ -156,6 +156,8 @@ Searches use a separate manually assigned consumer with no consumer group or aut
 
 ## Smoke test
 
+See [TESTING.md](TESTING.md) for the complete Windows PowerShell/CMD validation guide, expected results, manual MCP Inspector tests and troubleshooting.
+
 With the stack running and healthy:
 
 ```bash

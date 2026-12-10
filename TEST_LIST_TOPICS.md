@@ -97,6 +97,14 @@ Comprueba que se imprime KAFKA_REST_IGNORE_SSL=true. El BAT recrea el contenedor
 | DNS / timeout | Comprueba la red corporativa, VPN y acceso desde Docker Desktop. |
 | Unexpected topics response | Comprueba el formato de respuesta del REST Proxy. |
 
+Si el listado sigue fallando, el BAT ejecuta automáticamente un diagnóstico adicional: muestra la versión TLS, el valor SSL y la presencia de proxy HTTPS dentro de Docker (sin mostrar la dirección ni credenciales del proxy). Si Java está disponible en Windows (JAVA_HOME o PATH), ejecuta scripts/DevtoolsKafkaProbe.java con el mismo HttpClient, TrustManager y cabecera Accept de devtools-kafka, usando la URL y configuración SSL efectivas del contenedor. No requiere Maven ni paquetes; necesita un JDK 17 o posterior ya instalado. No instala Java si falta. No muestra la URL ni el cuerpo de la respuesta.
+
+- WINDOWS JAVA: HTTP 200 y fallo del MCP: el acceso desde Windows funciona, pero hay que investigar Docker/Python, configuración de proxy, TLS o formato de respuesta. El HTTP 200 no valida el cuerpo ni sustituye el listado MCP.
+- WINDOWS JAVA: excepción SSL o error de conexión: comprobar la configuración efectiva del JDK, la red y el certificado.
+- Java unavailable: se omite la comparación, sin instalar nada.
+
+El BAT conserva el código de error del listado. Comparte las líneas ERROR, DIAGNOSTIC, WINDOWS JAVA y el error original, sin datos internos. No es necesario repetir manualmente comandos SSL.
+
 El BAT muestra los últimos logs cuando falla. Para consultarlos de nuevo:
 
 ```powershell

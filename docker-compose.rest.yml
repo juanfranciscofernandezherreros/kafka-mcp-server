@@ -12,6 +12,7 @@ services:
       - ./exports:/app/exports
       - ./scripts/list_rest_topics.py:/app/list_rest_topics.py:ro
       - ./scripts/test_rest_compat.py:/app/scripts/test_rest_compat.py:ro
+      - ./scripts/test_rest_features.py:/app/scripts/test_rest_features.py:ro
     ports:
       - "127.0.0.1:8888:8888"
     environment:

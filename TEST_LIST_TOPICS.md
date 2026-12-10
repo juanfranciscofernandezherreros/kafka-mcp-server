@@ -58,7 +58,7 @@ La excepción reduce la seguridad TLS y solo afecta a la verificación del certi
 
 ### 3.2. Comprobar MCP sin llamar al Kafka corporativo
 
-Ejecuta estos dos comandos directamente en PowerShell o CMD. No copies archivos, no uses tuberías, no necesitas instalar nada. El script ya está montado en /app/list_rest_topics.py.
+Ejecuta los comandos de los apartados 3.2 y 3.3 directamente en PowerShell o CMD. No copies archivos, no uses tuberías, no necesitas instalar nada. El script ya está montado en /app/list_rest_topics.py.
 
 Primero comprueba que MCP funciona sin llamar al Kafka corporativo:
 
@@ -93,6 +93,23 @@ PASS: kafka_list_topics via REST Proxy
 El cliente inicializa MCP por HTTP, descubre la herramienta kafka_list_topics y la ejecuta. El servidor realiza GET al REST Proxy corporativo y devuelve todos los topics visibles con tus permisos, ordenados y sin duplicados. No crea ni elimina nada.
 
 ## 4. Si falla el punto 3
+
+### Solución al error SSL de certificado autofirmado
+
+En la prueba de Windows se ha observado `PASS: MCP is running; kafka_list_topics is available`, seguido de `SSL: CERTIFICATE_VERIFY_FAILED` / `self-signed certificate` al listar topics. Esto confirma que MCP arranca correctamente y que falla la validación del certificado HTTPS del REST Proxy.
+
+Si la excepción SSL está autorizada por tu organización, ejecuta estas cuatro líneas en la misma ventana de PowerShell, desde la raíz del repositorio:
+
+```powershell
+$env:KAFKA_REST_IGNORE_SSL="true"
+docker-compose -p kafka-rest -f docker-compose.rest.yml up -d --force-recreate
+docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp printenv KAFKA_REST_IGNORE_SSL
+docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp python /app/list_rest_topics.py
+```
+
+Comprueba que la tercera línea devuelve `true` antes de ejecutar la cuarta. Para conservar la configuración en futuras sesiones, establece también `KAFKA_REST_IGNORE_SSL=true` en el fichero local `.env`, siempre que esté autorizado. No necesitas instalar certificados para esta excepción, ni usar npx, npm, pip o reconstruir imágenes. La excepción reduce la seguridad TLS; si no está autorizada, utiliza la CA corporativa de confianza. La corrección todavía debe validarse en tu red.
+
+### Otros errores y logs
 
 ```powershell
 docker-compose -p kafka-rest -f docker-compose.rest.yml logs --tail=100 kafka-mcp

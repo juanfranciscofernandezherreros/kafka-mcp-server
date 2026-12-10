@@ -15,7 +15,7 @@ With Docker Compose v2, use `docker compose up -d` instead. For subsequent code 
 | Service | From your computer | Inside Docker |
 | --- | --- | --- |
 | Kafka 3.9.1 (KRaft, one broker) | localhost:9092 | kafka:29092 |
-| MCP (Streamable HTTP) | http://localhost:8000/mcp | http://kafka-mcp:8000/mcp |
+| MCP (Streamable HTTP) | http://localhost:8888/mcp | http://kafka-mcp:8888/mcp |
 
 Both published ports bind to loopback. Compose waits for Kafka's health check before launching MCP. The MCP container automatically loads `kafka.docker.properties`; no manual initialization or Python installation is required. Kafka data is persisted in the `kafka-data` volume.
 
@@ -30,7 +30,7 @@ The MCP URL is a protocol endpoint, not a browser UI or REST endpoint. Open MCP 
 npx @modelcontextprotocol/inspector
 ```
 
-Select Streamable HTTP and enter `http://localhost:8000/mcp`. Connect and list tools. Use an HTTP-capable MCP client on the same machine. Cloud-hosted clients cannot reach your local loopback address.
+Select Streamable HTTP and enter `http://localhost:8888/mcp`. Connect and list tools. Use an HTTP-capable MCP client on the same machine. Cloud-hosted clients cannot reach your local loopback address.
 
 Example VS Code MCP configuration in `.vscode/mcp.json`:
 
@@ -39,7 +39,7 @@ Example VS Code MCP configuration in `.vscode/mcp.json`:
   "servers": {
     "kafka": {
       "type": "http",
-      "url": "http://localhost:8000/mcp"
+      "url": "http://localhost:8888/mcp"
     }
   }
 }

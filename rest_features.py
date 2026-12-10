@@ -218,7 +218,7 @@ def build_tools(core):
             result["ordering"] = ("timestamp" if records and all(type(r.get("timestamp")) is int for r in records)
                                   else "partition offsets only; no global chronological order")
         if missing_timestamp:
-            result["warning"] = "REST Proxy omitted record timestamps; date filter cannot evaluate those records"
+            result["warning"] = "Missing or invalid timestamps; date filter cannot evaluate those records"
         if error:
             result["message"] = error
         if cleanup_error:
@@ -229,7 +229,7 @@ def build_tools(core):
         ts = row.get("timestamp")
         return (ts if type(ts) is int else -1, row["partition"], row["offset"])
 
-    def search(topic, key=MISSING, field=None, value=None, text=None, start=None, end=None, **kw):
+    def search(topic, key=MISSING, field=None, value=None, text=None, start=None, end=None, timestamp_field=None, **kw):
         lo, hi = (parse_date(start) if start else None), (parse_date(end) if end else None)
         if lo is not None and hi is not None and lo >= hi:
             raise ValueError("Start must precede end")
@@ -244,6 +244,15 @@ def build_tools(core):
                 return False
             if lo is not None or hi is not None:
                 ts = row.get("timestamp")
+                if timestamp_field is not None:
+                    found, ts = field_value(row.get("value"), timestamp_field)
+                    if not found:
+                        return None
+                if isinstance(ts, str):
+                    try:
+                        ts = parse_date(ts)
+                    except ValueError:
+                        return None
                 if type(ts) is not int:
                     return None
                 if lo is not None and ts < lo or hi is not None and ts >= hi:
@@ -476,7 +485,7 @@ def build_tools(core):
     add("kafka_search_by_key", "Find exact keys in bounded recent offsets.", dict(scan_props, key={}), ["topic", "key"], search)
     add("kafka_search_by_field", "Find exact dotted JSON value.", dict(scan_props, field=string, value={}), ["topic", "field", "value"], search)
     add("kafka_search_by_text", "Find text in JSON values.", dict(scan_props, text=string), ["topic", "text"], search)
-    add("kafka_search_by_date", "Filter records with ISO timestamps when provided by REST Proxy.", dict(scan_props, start=string, end=string), ["topic", "start", "end"], search)
+    add("kafka_search_by_date", "Filter records with ISO timestamps when provided by REST Proxy.", dict(scan_props, start=string, end=string, timestamp_field=string), ["topic", "start", "end"], search)
     add("kafka_get_message", "Read one partition offset.", dict(topic, partition=integer(0, 2147483647), offset=integer(0, 2**63-1), format=scan_props["format"]), ["topic", "partition", "offset"], lambda **kw: scan(limit=1, **kw))
     add("kafka_list_schemas", "List registry subjects.", {}, [], schema_list)
     add("kafka_get_schema", "Get subject schema version.", {"subject": string, "version": string}, ["subject"], lambda **kw: {"status": "success", **schema(**kw)})

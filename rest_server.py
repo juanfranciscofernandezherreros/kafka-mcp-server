@@ -5,6 +5,8 @@ import os
 import ssl
 import re
 import time
+import sys
+from rest_features import build_tools
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
@@ -253,7 +255,35 @@ TOOLS = [TOOL] + [
         ("kafka_count_all_topics", "Estimate retained messages of visible topics; bounded batch, explicit partial results.", TOOL["inputSchema"]),
     ]
 ]
+EXTRA_TOOLS, EXTRA_HANDLERS = build_tools(sys.modules[__name__])
+TOOLS += EXTRA_TOOLS
 TOOL_NAMES = {tool["name"] for tool in TOOLS}
+SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
+
+
+def validate_args(name, args):
+    schema = SCHEMAS[name]
+    if not isinstance(args, dict):
+        raise ValueError("Arguments must be an object")
+    if set(args) - schema["properties"].keys() or set(schema.get("required", [])) - args.keys():
+        raise ValueError("Unknown or missing arguments")
+    for key, value in args.items():
+        spec = schema["properties"][key]
+        if spec.get("type") == "string" and (not isinstance(value, str) or len(value) < spec.get("minLength", 0)):
+            raise ValueError("Invalid string argument: " + key)
+        if spec.get("type") == "integer" and (type(value) is not int or not spec.get("minimum", value) <= value <= spec.get("maximum", value)):
+            raise ValueError("Invalid integer argument: " + key)
+        if "enum" in spec and value not in spec["enum"]:
+            raise ValueError("Invalid option: " + key)
+
+
+def call_extra(name, args):
+    try:
+        validate_args(name, args)
+        return EXTRA_HANDLERS[name](**args)
+    except (ValueError, OSError, TypeError, KeyError, IndexError) as exc:
+        return {"status": "error", "message": describe_error(exc)}
+
 
 
 class MCPHandler(BaseHTTPRequestHandler):
@@ -349,6 +379,8 @@ class MCPHandler(BaseHTTPRequestHandler):
                     value = kafka_list_topics()
                 elif name == "kafka_count_all_topics":
                     value = json.dumps(count_all_topics(), ensure_ascii=False)
+                elif name in EXTRA_HANDLERS:
+                    value = json.dumps(call_extra(name, args), ensure_ascii=False)
                 else:
                     value = json.dumps(count_topic(args["topic"]), ensure_ascii=False)
                 result = {"content": [{"type": "text", "text": value}],

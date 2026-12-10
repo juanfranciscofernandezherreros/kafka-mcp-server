@@ -30,7 +30,10 @@ services:
     restart: unless-stopped
 
   kafka-mcp:
-    build: .
+    build:
+      context: .
+      args:
+        PIP_TRUSTED_HOST: ${PIP_TRUSTED_HOST:-}
     ports:
       - "127.0.0.1:8888:8888"
     environment:

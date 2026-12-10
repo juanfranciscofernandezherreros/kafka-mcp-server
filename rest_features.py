@@ -80,11 +80,11 @@ def build_tools(core):
         return True, value
 
     def scan(topic, limit=10, scan_offsets=1000, format="avro", predicate=None,
-             partition=None, offset=None, mode="search"):
+             partition=None, offset=None, mode="search", deadline=None):
         checked_topic(topic)
         if format not in ("avro", "json", "binary", "jsonschema", "protobuf"):
             raise ValueError("Unsupported consumer format")
-        deadline = time.monotonic() + 85
+        deadline = min(deadline, time.monotonic() + 85) if deadline is not None else time.monotonic() + 85
         url, opener = transport()
         meta = core.topic_offsets(url, opener, topic, deadline)
         parts = meta["partitions"]
@@ -259,6 +259,79 @@ def build_tools(core):
                     return False
             return True
         return scan(topic, predicate=match, **kw)
+
+
+    def search_all(mode, query, field=None, topic_prefix=None, after_topic=None,
+                   limit=10, scan_offsets=1000, format="avro", max_topics=5,
+                   seconds_per_topic=15):
+        """One bounded page; clients can continue with the last attempted topic."""
+        filters = {}
+        if mode == "key":
+            filters["key"] = query
+        elif mode == "field":
+            if not field:
+                raise ValueError("field is required for field search")
+            filters.update(field=field, value=query)
+        elif mode == "text":
+            if not isinstance(query, str) or not query:
+                raise ValueError("Text query must be a non-empty JSON string")
+            filters["text"] = query
+        elif mode == "date":
+            if not isinstance(query, dict) or set(query) - {"start", "end", "timestamp_field"} or not all(isinstance(query.get(k), str) for k in ("start", "end")):
+                raise ValueError("Date query requires JSON object with start and end")
+            if "timestamp_field" in query and not isinstance(query["timestamp_field"], str):
+                raise ValueError("timestamp_field must be a string")
+            if parse_date(query["start"]) >= parse_date(query["end"]):
+                raise ValueError("Start must precede end")
+            filters.update(query)
+        else:
+            raise ValueError("Unknown search mode")
+        if field is not None and mode != "field":
+            raise ValueError("field is only used in field mode")
+        deadline = time.monotonic() + 85
+        url, ignore, proxy = core.rest_config()
+        topics = core.fetch_topics(url, ignore, proxy, deadline)
+        selected = [t for t in topics if (not topic_prefix or t.startswith(topic_prefix))]
+        remaining = [t for t in selected if after_topic is None or t > after_topic]
+        rows = []
+        matches, total_scanned, response_bytes = 0, 0, 0
+        for topic in remaining[:max_topics]:
+            if time.monotonic() + 9 >= deadline:
+                break
+            try:
+                result = search(topic, limit=limit, scan_offsets=scan_offsets,
+                                format=format, deadline=min(deadline-8, time.monotonic()+seconds_per_topic),
+                                **filters)
+            except (ValueError, OSError, TypeError, KeyError) as exc:
+                result = {"status": "error", "topic": topic, "records": [], "scanned": 0,
+                          "complete": False, "message": core.describe_error(exc)}
+            # Bound the entire page, not just each topic. Preserve the cursor
+            # and report an explicit truncation rather than silently losing hits.
+            records = result.get("records", [])
+            retained = []
+            for row in records:
+                size = len(json.dumps(row, ensure_ascii=False).encode("utf-8"))
+                if response_bytes + size > 4 * 1024 * 1024:
+                    result["status"] = "partial"
+                    result["complete"] = False
+                    result["stop_reason"] = "global_response_size_limit"
+                    break
+                response_bytes += size
+                retained.append(row)
+            result["records"] = retained
+            result["match_count"] = len(retained)
+            matches += len(retained)
+            total_scanned += result.get("scanned", 0)
+            rows.append(result)
+            if result.get("stop_reason") == "global_response_size_limit":
+                break
+        next_cursor = rows[-1]["topic"] if rows and len(rows) < len(remaining) else None
+        complete = len(rows) == len(remaining) and all(r.get("status") == "success" and r.get("complete") for r in rows)
+        return {"status": "success" if complete else "partial",
+                "selected_topics": len(selected), "remaining_at_start": len(remaining),
+                "attempted_topics": len(rows), "match_count": matches, "scanned": total_scanned,
+                "topics": rows, "next_after_topic": next_cursor, "complete": complete,
+                "note": "Searches recent offset windows, not entire retained history. Each page lists current visible topics; not a cluster snapshot. " + NOTE}
 
     def registry():
         _, ignore, proxy = core.rest_config()
@@ -486,6 +559,11 @@ def build_tools(core):
     add("kafka_search_by_field", "Find exact dotted JSON value.", dict(scan_props, field=string, value={}), ["topic", "field", "value"], search)
     add("kafka_search_by_text", "Find text in JSON values.", dict(scan_props, text=string), ["topic", "text"], search)
     add("kafka_search_by_date", "Filter records with ISO timestamps when provided by REST Proxy.", dict(scan_props, start=string, end=string, timestamp_field=string), ["topic", "start", "end"], search)
+    add("kafka_search_all_topics", "Search visible topics by exact key, JSON field, text or date; bounded page with continuation cursor.",
+        {"mode": enum("key", "field", "text", "date"), "query": {}, "field": string,
+         "topic_prefix": string, "after_topic": string, "limit": scan_props["limit"],
+         "scan_offsets": scan_props["scan_offsets"], "format": scan_props["format"],
+         "max_topics": integer(1, 20), "seconds_per_topic": integer(5, 60)}, ["mode", "query"], search_all)
     add("kafka_get_message", "Read one partition offset.", dict(topic, partition=integer(0, 2147483647), offset=integer(0, 2**63-1), format=scan_props["format"]), ["topic", "partition", "offset"], lambda **kw: scan(limit=1, **kw))
     add("kafka_list_schemas", "List registry subjects.", {}, [], schema_list)
     add("kafka_get_schema", "Get subject schema version.", {"subject": string, "version": string}, ["subject"], lambda **kw: {"status": "success", **schema(**kw)})

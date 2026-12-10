@@ -43,6 +43,7 @@ Sin parámetros, el BAT respeta la configuración de .env o de la sesión, con v
 
 El BAT realiza automáticamente:
 
+0. Antes de ejecutar cualquier comando Docker, muestra `Kafka MCP - Windows Java versus Docker comparison v3` y ejecuta la llamada Java original (HttpClient/TrustManager y Accept de devtools-kafka). Muestra la versión Java, el resultado HTTP o la excepción y el código de salida. Si Java no está disponible, lo indica explícitamente y continúa. No requiere instalar Java ni Maven si ya tienes un JDK 17 o posterior.
 1. Comprueba Docker Desktop, Compose y la configuración REST.
 2. Detiene el servicio MCP local anterior para liberar el puerto 8888, sin borrar datos.
 3. Arranca y recrea el MCP REST con la imagen Python existente, sin build ni pull.
@@ -97,11 +98,12 @@ Comprueba que se imprime KAFKA_REST_IGNORE_SSL=true. El BAT recrea el contenedor
 | DNS / timeout | Comprueba la red corporativa, VPN y acceso desde Docker Desktop. |
 | Unexpected topics response | Comprueba el formato de respuesta del REST Proxy. |
 
-Si el listado sigue fallando, el BAT ejecuta automáticamente un diagnóstico adicional: muestra la versión TLS, el valor SSL y la presencia de proxy HTTPS dentro de Docker (sin mostrar la dirección ni credenciales del proxy). Si Java está disponible en Windows (JAVA_HOME o PATH), ejecuta scripts/DevtoolsKafkaProbe.java con el mismo HttpClient, TrustManager y cabecera Accept de devtools-kafka, usando la URL y configuración SSL efectivas del contenedor. No requiere Maven ni paquetes; necesita un JDK 17 o posterior ya instalado. No instala Java si falta. No muestra la URL ni el cuerpo de la respuesta.
+La comparación Java se ejecuta **siempre antes de Docker**, incluso si Docker no arranca. Lee las variables de la sesión (incluido --ignore-ssl) y los valores literales de .env, sin depender de una tubería CMD ni de un contenedor iniciado. Usa la misma URL y configuración SSL que Compose para un .env sencillo; las expresiones con interpolación no se admiten en la prueba Java. No muestra la URL ni el cuerpo. Si el listado falla, el BAT muestra además la versión TLS, el valor SSL y la presencia de proxy HTTPS dentro de Docker. El código de salida Java aparece al principio y en el resumen final.
 
 - WINDOWS JAVA: HTTP 200 y fallo del MCP: el acceso desde Windows funciona, pero hay que investigar Docker/Python, configuración de proxy, TLS o formato de respuesta. El HTTP 200 no valida el cuerpo ni sustituye el listado MCP.
 - WINDOWS JAVA: excepción SSL o error de conexión: comprobar la configuración efectiva del JDK, la red y el certificado.
-- Java unavailable: se omite la comparación, sin instalar nada.
+- `WINDOWS JAVA: Java unavailable`: no se ha ejecutado Java; comprueba el JDK que utilizabas en devtools-kafka (JAVA_HOME o PATH). No se instala nada. Código 3 indica comparación no disponible; si el lanzador Java falla, se muestra su código real.
+- Si no aparece `JAVA FIRST` al principio, no estás ejecutando el BAT actualizado. Haz git pull desde la raíz y ejecuta .\\listar_topics.bat --ignore-ssl si la excepción está autorizada.
 
 El BAT conserva el código de error del listado. Comparte las líneas ERROR, DIAGNOSTIC, WINDOWS JAVA y el error original, sin datos internos. No es necesario repetir manualmente comandos SSL.
 

@@ -1,0 +1,481 @@
+"""Extended Kafka REST tools. Standard library only, no new dependencies."""
+import csv
+import io
+import json
+import os
+import re
+import time
+import uuid
+from datetime import datetime, timezone
+from urllib.parse import urlsplit, urlunsplit, urlencode, urljoin
+from urllib.request import Request
+
+V2 = "application/vnd.kafka.v2+json"
+AVRO = "application/vnd.kafka.avro.v2+json"
+REGISTRY = "application/vnd.schemaregistry.v1+json"
+NOTE = "Bounded scan; no match is not proof of absence. No application offsets are committed."
+
+
+def build_tools(core):
+    """Return tool definitions and handlers using the existing working transport."""
+    tools, handlers = [], {}
+
+    def add(name, description, props, required, fn, write=False):
+        tools.append({"name": name, "description": description,
+                      "inputSchema": {"type": "object", "properties": props,
+                                      "required": required, "additionalProperties": False},
+                      "annotations": {"readOnlyHint": not write, "destructiveHint": False,
+                                      "idempotentHint": not write}})
+        handlers[name] = fn
+
+    def request(opener, url, method="GET", body=None, accept=None, content_type=V2, deadline=None):
+        timeout = min(25, deadline - time.monotonic()) if deadline else 25
+        if timeout <= 0:
+            raise TimeoutError("Operation time budget exceeded")
+        headers = {"Accept": accept or core.ACCEPT_HEADER}
+        raw = None
+        if body is not None:
+            headers["Content-Type"] = content_type
+            raw = json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        with opener.open(Request(url, data=raw, headers=headers, method=method), timeout=timeout) as response:
+            data = response.read(8 * 1024 * 1024 + 1)
+        if len(data) > 8 * 1024 * 1024:
+            raise ValueError("Response exceeds 8 MiB")
+        return json.loads(data) if data else None
+
+    def transport():
+        url, ignore, proxy = core.rest_config()
+        return url, core.rest_opener(ignore, proxy)
+
+    def root(url, suffix):
+        p = urlsplit(url)
+        path = p.path.rstrip("/")
+        if not path.endswith(suffix):
+            raise ValueError("Unexpected configured endpoint")
+        return urlunsplit((p.scheme, p.netloc, path[:-len(suffix)], p.query, ""))
+
+    def checked_topic(topic):
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,249}", topic) or topic in (".", ".."):
+            raise ValueError("Invalid topic name")
+        return topic
+
+    def segment(value):
+        if not value or value in (".", "..") or "/" in value or "\\" in value:
+            raise ValueError("Invalid path segment")
+        return value
+
+    def parse_date(s):
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            raise ValueError("Use ISO 8601 with timezone, e.g. 2026-01-01T10:00:00Z")
+        return int(dt.timestamp() * 1000)
+
+    def field_value(value, field):
+        for part in field.split("."):
+            if not isinstance(value, dict) or part not in value:
+                return False, None
+            value = value[part]
+        return True, value
+
+    def scan(topic, limit=10, scan_offsets=1000, format="avro", predicate=None,
+             partition=None, offset=None, mode="search"):
+        checked_topic(topic)
+        if format not in ("avro", "json", "binary", "jsonschema", "protobuf"):
+            raise ValueError("Unsupported consumer format")
+        deadline = time.monotonic() + 85
+        url, opener = transport()
+        meta = core.topic_offsets(url, opener, topic, deadline)
+        parts = meta["partitions"]
+        if partition is not None:
+            parts = [p for p in parts if p["partition"] == partition]
+            if not parts:
+                raise ValueError("Partition does not exist")
+        if offset is not None and not parts[0]["beginning_offset"] <= offset < parts[0]["end_offset"]:
+            return {"status": "success", "records": [], "scanned": 0,
+                    "complete": True, "note": "Requested offset is outside retained range"}
+        ends = {p["partition"]: p["end_offset"] for p in parts}
+        starts = {p["partition"]: max(p["beginning_offset"], p["end_offset"] - scan_offsets)
+                  for p in parts}
+        if offset is not None:
+            starts[partition], ends[partition] = offset, offset + 1
+        if all(starts[p] >= ends[p] for p in starts):
+            return {"status": "success", "records": [], "scanned": 0, "complete": True,
+                    "note": "Selected offset ranges are empty"}
+        # Unique group and instance, manual assignment, disabled auto commit.
+        group = "mcp-read-" + uuid.uuid4().hex
+        instance = "reader-" + uuid.uuid4().hex
+        base = root(url, "/topics")
+        consumers = core.child_url(base, "consumers", group)
+        expected = core.child_url(consumers, "instances", instance)
+        consumer = expected
+        cleanup_error = None
+        created = False
+        records, scanned, empty = [], 0, 0
+        reached = {p for p in starts if starts[p] >= ends[p]}
+        reason = "offset_range_end"
+        error = None
+        missing_timestamp = False
+        try:
+            # Even if the create response is lost, attempt cleanup of this unique instance.
+            created = True
+            response = request(opener, consumers, "POST", {
+                "name": instance, "format": format, "auto.offset.reset": "earliest",
+                "auto.commit.enable": "false", "consumer.request.timeout.ms": "3000"
+            }, deadline=deadline)
+            if not isinstance(response, dict) or response.get("instance_id") != instance:
+                raise ValueError("Unexpected consumer creation response")
+            returned = response.get("base_uri")
+            if not isinstance(returned, str):
+                raise ValueError("Consumer response lacks base_uri")
+            # Never follow an arbitrary server-supplied host. Use configured ingress
+            # when the returned path matches our own generated consumer identity.
+            returned_path = urlsplit(returned).path.rstrip("/")
+            if not returned_path.endswith("/consumers/" + group + "/instances/" + instance):
+                raise ValueError("Unexpected consumer instance path")
+            if core.origin(returned) == core.origin(expected):
+                consumer = returned
+            # REST consumers are pinned to a proxy instance. If ingress lacks
+            # affinity, calls can fail; report it, do not redirect to internal hosts.
+            assignment = [{"topic": topic, "partition": p} for p in starts if p not in reached]
+            request(opener, core.child_url(consumer, "assignment"), "POST",
+                    {"partitions": assignment}, deadline=deadline)
+            request(opener, core.child_url(consumer, "positions"), "POST",
+                    {"offsets": [dict(x, offset=starts[x["partition"]]) for x in assignment]},
+                    deadline=deadline)
+            media = "application/vnd.kafka." + format + ".v2+json"
+            while len(reached) < len(starts):
+                if time.monotonic() >= deadline:
+                    reason = "time_limit"
+                    break
+                endpoint = core.child_url(consumer, "records")
+                ep = urlsplit(endpoint)
+                query = "&".join(filter(None, [ep.query, urlencode({"timeout": 1000, "max_bytes": 1048576})]))
+                batch = request(opener, urlunsplit((ep.scheme, ep.netloc, ep.path, query, "")),
+                                accept=media, deadline=deadline)
+                if not isinstance(batch, list):
+                    raise ValueError("Expected records array")
+                empty = empty + 1 if not batch else 0
+                if empty >= 2:
+                    reason = "empty_polls"
+                    break
+                for row in batch:
+                    if not isinstance(row, dict):
+                        raise ValueError("Invalid record")
+                    p, off = row.get("partition"), row.get("offset")
+                    if row.get("topic") != topic or type(p) is not int or p not in starts or type(off) is not int:
+                        raise ValueError("Unexpected record metadata")
+                    if off >= ends[p]:
+                        reached.add(p)
+                        continue
+                    if p in reached or off < starts[p]:
+                        continue
+                    scanned += 1
+                    if off + 1 >= ends[p]:
+                        reached.add(p)
+                    if scanned > 10000:
+                        reason = "scan_limit"
+                        break
+                    if predicate:
+                        matched = predicate(row)
+                        if matched is None:
+                            missing_timestamp = True
+                        elif matched:
+                            records.append(row)
+                    else:
+                        records.append(row)
+                    if mode == "latest" and len(records) > limit:
+                        # Keep newest candidates by timestamp if present, otherwise
+                        # by per-partition offset (not a global Kafka order).
+                        records.sort(key=record_order)
+                        records = records[-limit:]
+                    elif mode != "latest" and len(records) >= limit:
+                        reason = "result_limit"
+                        break
+                if reason in ("scan_limit", "result_limit"):
+                    break
+            if mode == "latest":
+                records.sort(key=record_order, reverse=True)
+        except (ValueError, OSError, TypeError, KeyError) as exc:
+            error = core.describe_error(exc)
+        finally:
+            if created:
+                try:
+                    request(opener, consumer, "DELETE", deadline=time.monotonic() + 8)
+                except (ValueError, OSError) as exc:
+                    cleanup_error = core.describe_error(exc)
+        complete = len(reached) == len(starts) and not error and not missing_timestamp
+        result = {"status": "error" if error and not records else
+                  "partial" if error or cleanup_error or missing_timestamp or not complete else "success",
+                  "topic": topic, "records": records, "scanned": scanned,
+                  "complete": complete, "stop_reason": reason, "note": NOTE,
+                  "offset_ranges": [{"partition": p, "start": starts[p], "end_exclusive": ends[p]} for p in starts]}
+        if mode == "latest":
+            result["ordering"] = ("timestamp" if records and all(type(r.get("timestamp")) is int for r in records)
+                                  else "partition offsets only; no global chronological order")
+        if missing_timestamp:
+            result["warning"] = "REST Proxy omitted record timestamps; date filter cannot evaluate those records"
+        if error:
+            result["message"] = error
+        if cleanup_error:
+            result["cleanup_warning"] = "Temporary consumer deletion failed: " + cleanup_error
+        return result
+
+    def record_order(row):
+        ts = row.get("timestamp")
+        return (ts if type(ts) is int else -1, row["partition"], row["offset"])
+
+    def search(topic, key=None, field=None, value=None, text=None, start=None, end=None, **kw):
+        lo, hi = (parse_date(start) if start else None), (parse_date(end) if end else None)
+        if lo is not None and hi is not None and lo >= hi:
+            raise ValueError("Start must precede end")
+        def match(row):
+            if key is not None and row.get("key") != key:
+                return False
+            if field is not None:
+                found, actual = field_value(row.get("value"), field)
+                if not found or actual != value:
+                    return False
+            if text is not None and text not in json.dumps(row.get("value"), ensure_ascii=False):
+                return False
+            if lo is not None or hi is not None:
+                ts = row.get("timestamp")
+                if type(ts) is not int:
+                    return None
+                if lo is not None and ts < lo or hi is not None and ts >= hi:
+                    return False
+            return True
+        return scan(topic, predicate=match, **kw)
+
+    def registry():
+        _, ignore, proxy = core.rest_config()
+        url = os.getenv("KAFKA_SCHEMA_REGISTRY_URL", "").strip()
+        core.origin(url)
+        p = urlsplit(url)
+        path = p.path.rstrip("/")
+        if not path.endswith("/subjects"):
+            path += "/subjects"
+        return urlunsplit((p.scheme, p.netloc, path, p.query, "")), core.rest_opener(ignore, proxy)
+
+    def schema_list():
+        url, op = registry()
+        data = request(op, url, accept=REGISTRY)
+        if not isinstance(data, list) or not all(isinstance(s, str) for s in data):
+            raise ValueError("Unexpected subjects response")
+        return {"status": "success", "subjects": data}
+
+    def versions(subject):
+        url, op = registry()
+        data = request(op, core.child_url(url, segment(subject), "versions"), accept=REGISTRY)
+        if not isinstance(data, list):
+            raise ValueError("Unexpected versions response")
+        return {"status": "success", "subject": subject, "versions": data}
+
+    def schema(subject, version="latest"):
+        url, op = registry()
+        data = request(op, core.child_url(url, segment(subject), "versions", segment(version)), accept=REGISTRY)
+        if not isinstance(data, dict) or not isinstance(data.get("schema"), str):
+            raise ValueError("Unexpected schema response")
+        return data
+
+    def compare(subject, version_a, version_b):
+        a, b = schema(subject, version_a), schema(subject, version_b)
+        av, bv = json.loads(a["schema"]), json.loads(b["schema"])
+        def fields(s):
+            return {f["name"]: f for f in s.get("fields", [])} if isinstance(s, dict) else {}
+        af, bf = fields(av), fields(bv)
+        return {"status": "success", "subject": subject, "identical": av == bv,
+                "added_fields": sorted(bf.keys() - af.keys()), "removed_fields": sorted(af.keys() - bf.keys()),
+                "changed_fields": sorted(k for k in af.keys() & bf.keys() if af[k] != bf[k]),
+                "schema_a": a, "schema_b": b, "note": "Structural comparison, not a compatibility guarantee"}
+
+    def avro_schema(subject):
+        result = schema(subject)
+        if result.get("schemaType", "AVRO") != "AVRO" or result.get("references"):
+            raise ValueError("Only self-contained Avro schemas are supported by local helper")
+        return json.loads(result["schema"]), result["schema"]
+
+    def branch_name(s):
+        if isinstance(s, str):
+            return s
+        t = s["type"]
+        if t in ("record", "enum", "fixed"):
+            n = s["name"]
+            return n if "." in n or not s.get("namespace") else s["namespace"] + "." + n
+        return t
+
+    def avro(s, value=None, generate=False, depth=0):
+        """Conservative subset of Avro JSON encoding; reject unresolved types."""
+        if depth > 30:
+            raise ValueError("Schema nesting too deep or recursive")
+        if isinstance(s, list):
+            if generate:
+                if "null" in s:
+                    return None
+                branch = s[0]
+                return {branch_name(branch): avro(branch, generate=True, depth=depth+1)}
+            if value is None and "null" in s:
+                return value
+            if isinstance(value, dict) and len(value) == 1:
+                k, v = next(iter(value.items()))
+                for branch in s:
+                    if branch_name(branch) == k and k != "null":
+                        avro(branch, v, depth=depth+1)
+                        return value
+            raise ValueError("Avro union requires null or a branch-name wrapper")
+        obj = s if isinstance(s, dict) else {}
+        t = obj.get("type", s)
+        if isinstance(t, (dict, list)):
+            return avro(t, value, generate, depth+1)
+        if obj.get("logicalType"):
+            raise ValueError("Logical types require a full Avro implementation")
+        if t == "record":
+            fields = obj["fields"]
+            if generate:
+                return {f["name"]: avro(f["type"], generate=True, depth=depth+1) for f in fields}
+            if not isinstance(value, dict) or set(value) != {f["name"] for f in fields}:
+                raise ValueError("Record fields must match schema")
+            for f in fields:
+                avro(f["type"], value[f["name"]], depth=depth+1)
+        elif t == "array":
+            if generate: return []
+            if not isinstance(value, list): raise ValueError("Expected array")
+            for v in value: avro(obj["items"], v, depth=depth+1)
+        elif t == "map":
+            if generate: return {}
+            if not isinstance(value, dict): raise ValueError("Expected map")
+            for v in value.values(): avro(obj["values"], v, depth=depth+1)
+        elif t == "enum":
+            if generate: return obj["symbols"][0]
+            if value not in obj["symbols"]: raise ValueError("Invalid enum symbol")
+        elif t in ("null", "boolean", "int", "long", "float", "double", "string"):
+            defaults = {"null": None, "boolean": False, "int": 0, "long": 0, "float": 0.0, "double": 0.0, "string": "test"}
+            if generate: return defaults[t]
+            valid = {"null": value is None, "boolean": type(value) is bool,
+                     "int": type(value) is int and -(2**31) <= value < 2**31,
+                     "long": type(value) is int and -(2**63) <= value < 2**63,
+                     "float": type(value) in (int, float), "double": type(value) in (int, float),
+                     "string": isinstance(value, str)}[t]
+            if not valid: raise ValueError("Invalid Avro " + t)
+        else:
+            raise ValueError("Unsupported Avro type: " + str(t))
+        return value
+
+    def dummy(topic):
+        checked_topic(topic)
+        k, _ = avro_schema(topic + "-key")
+        v, _ = avro_schema(topic + "-value")
+        return {"status": "success", "topic": topic, "key": avro(k, generate=True),
+                "value": avro(v, generate=True), "note": "Basic Avro JSON subset; synthetic values"}
+
+    def validate(topic, key, value):
+        checked_topic(topic)
+        k, _ = avro_schema(topic + "-key")
+        v, _ = avro_schema(topic + "-value")
+        avro(k, key)
+        avro(v, value)
+        return {"status": "success", "valid": True, "note": "Validated supported Avro JSON subset only"}
+
+    def publish(topic, key, value, confirmation):
+        checked_topic(topic)
+        allowed = {t.strip() for t in os.getenv("KAFKA_WRITE_TOPICS", "").split(",") if t.strip()}
+        if os.getenv("KAFKA_ENABLE_WRITE", "false").lower() != "true" or topic not in allowed:
+            raise ValueError("Publishing disabled or topic not explicitly allowlisted")
+        if confirmation != "PUBLICAR " + topic:
+            raise ValueError("Explicit confirmation required: PUBLICAR " + topic)
+        k, ks = avro_schema(topic + "-key")
+        v, vs = avro_schema(topic + "-value")
+        avro(k, key)
+        avro(v, value)
+        url, op = transport()
+        data = request(op, core.child_url(url, topic), "POST",
+                       {"key_schema": ks, "value_schema": vs, "records": [{"key": key, "value": value}]},
+                       content_type=AVRO)
+        offsets = data.get("offsets") if isinstance(data, dict) else None
+        if not isinstance(offsets, list) or len(offsets) != 1 or offsets[0].get("error_code") not in (0, None) or type(offsets[0].get("offset")) is not int or offsets[0]["offset"] < 0:
+            return {"status": "error", "message": "Publication not confirmed; inspect broker before retrying",
+                    "response": data}
+        return {"status": "success", "topic": topic, "response": data}
+
+    def admin(*segments):
+        base = os.getenv("KAFKA_ADMIN_CLUSTER_URL", "").strip()
+        core.origin(base)
+        _, ignore, proxy = core.rest_config()
+        op = core.rest_opener(ignore, proxy)
+        current = core.child_url(base, *segments)
+        seen, rows = set(), []
+        deadline = time.monotonic() + 85
+        while current:
+            if current in seen or len(seen) >= 100 or core.origin(current) != core.origin(base):
+                raise ValueError("Invalid admin pagination")
+            seen.add(current)
+            data = request(op, current, accept="application/json", deadline=deadline)
+            if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+                raise ValueError("Expected REST v3 data array")
+            rows.extend(data["data"])
+            next_page = (data.get("metadata") or {}).get("next")
+            current = urljoin(current, next_page) if next_page else None
+        return {"status": "success", "data": rows}
+
+    def rate(topic, seconds=5):
+        a = core.count_topic(topic)
+        if a["status"] != "success": return a
+        start = time.monotonic()
+        time.sleep(seconds)
+        b = core.count_topic(topic)
+        if b["status"] != "success": return b
+        elapsed = time.monotonic() - start
+        old = {p["partition"]: p["end_offset"] for p in a["partitions"]}
+        new = {p["partition"]: p["end_offset"] for p in b["partitions"]}
+        if old.keys() != new.keys() or any(new[p] < old[p] for p in old):
+            raise ValueError("Partition layout or offsets changed; rate unavailable")
+        delta = sum(new[p] - old[p] for p in old)
+        return {"status": "success", "topic": topic, "new_offsets": delta,
+                "elapsed_seconds": elapsed, "offsets_per_second": delta / elapsed,
+                "note": "Approximate offset growth, not exact records per second"}
+
+    def export(topic, output_format="json", **kw):
+        result = scan(topic, mode="latest", **kw)
+        if result["status"] == "error": return result
+        rows = result.pop("records")
+        if output_format == "csv":
+            out = io.StringIO()
+            w = csv.writer(out)
+            w.writerow(["topic", "partition", "offset", "timestamp", "key", "value"])
+            for r in rows:
+                cells = [r.get(k) for k in ("topic", "partition", "offset", "timestamp", "key", "value")]
+                # JSON encoding avoids formula interpretation of arbitrary key/value.
+                cells[4:] = [json.dumps(v, ensure_ascii=False) for v in cells[4:]]
+                w.writerow(["'" + x if isinstance(x, str) and x.lstrip().startswith(("=", "+", "-", "@")) else x for x in cells])
+            result["export"] = out.getvalue()
+        else:
+            result["export"] = json.dumps(rows, ensure_ascii=False, indent=2)
+        result["format"] = output_format
+        result["record_count"] = len(rows)
+        return result
+
+    string = {"type": "string", "minLength": 1}
+    integer = lambda low, high: {"type": "integer", "minimum": low, "maximum": high}
+    enum = lambda *values: {"type": "string", "enum": list(values)}
+    topic = {"topic": string}
+    scan_props = dict(topic, limit=integer(1, 100), scan_offsets=integer(1, 10000),
+                      format=enum("avro", "json", "binary", "jsonschema", "protobuf"))
+    add("kafka_get_latest_messages", "Read bounded recent offset ranges, using isolated temporary consumers.", scan_props, ["topic"], lambda **kw: scan(mode="latest", **kw))
+    add("kafka_search_by_key", "Find exact keys in bounded recent offsets.", dict(scan_props, key={}), ["topic", "key"], search)
+    add("kafka_search_by_field", "Find exact dotted JSON value.", dict(scan_props, field=string, value={}), ["topic", "field", "value"], search)
+    add("kafka_search_by_text", "Find text in JSON values.", dict(scan_props, text=string), ["topic", "text"], search)
+    add("kafka_search_by_date", "Filter records with ISO timestamps when provided by REST Proxy.", dict(scan_props, start=string, end=string), ["topic", "start", "end"], search)
+    add("kafka_get_message", "Read one partition offset.", dict(topic, partition=integer(0, 2147483647), offset=integer(0, 2**63-1), format=scan_props["format"]), ["topic", "partition", "offset"], lambda **kw: scan(limit=1, **kw))
+    add("kafka_list_schemas", "List registry subjects.", {}, [], schema_list)
+    add("kafka_get_schema", "Get subject schema version.", {"subject": string, "version": string}, ["subject"], lambda **kw: {"status": "success", **schema(**kw)})
+    add("kafka_schema_versions", "List registry subject versions.", {"subject": string}, ["subject"], versions)
+    add("kafka_compare_schemas", "Compare two schema versions structurally.", {"subject": string, "version_a": string, "version_b": string}, ["subject", "version_a", "version_b"], compare)
+    add("kafka_get_topic_config", "List topic configuration via REST v3 cluster URL.", topic, ["topic"], lambda topic: admin("topics", checked_topic(topic), "configs"))
+    add("kafka_list_consumer_groups", "List consumer groups via REST v3.", {}, [], lambda: admin("consumer-groups"))
+    add("kafka_get_consumer_lag", "List consumer group lag via REST v3.", {"group": string}, ["group"], lambda group: admin("consumer-groups", segment(group), "lags"))
+    add("kafka_get_message_rate", "Sample offset growth over seconds.", dict(topic, seconds=integer(1, 30)), ["topic"], rate)
+    add("kafka_monitor", "Summarize estimated topic counts and partitions.", {}, [], core.count_all_topics)
+    add("kafka_export_messages", "Return bounded recent records in JSON or CSV for local export.", dict(scan_props, output_format=enum("json", "csv")), ["topic"], export)
+    add("kafka_generate_dummy", "Generate synthetic Avro key/value for supported schema subset.", topic, ["topic"], dummy)
+    add("kafka_validate_avro", "Validate supported Avro JSON subset against current schemas.", dict(topic, key={}, value={}), ["topic", "key", "value"], validate)
+    add("kafka_send_avro_message", "Publish one Avro record only with opt-in, allowlist and explicit confirmation.", dict(topic, key={}, value={}, confirmation=string), ["topic", "key", "value", "confirmation"], publish, write=True)
+    return tools, handlers

@@ -120,8 +120,10 @@ Esta prueba no cubre todas las herramientas, la búsqueda por cabeceras, las con
 En Windows, abre otra consola:
 
 ```powershell
-npx @modelcontextprotocol/inspector
+npx.cmd @modelcontextprotocol/inspector
 ```
+
+En Windows, PowerShell puede bloquear npx.ps1 con un error de directiva de ejecución (PSSecurityException). Usar npx.cmd selecciona el lanzador CMD sin cambiar la política de ejecución de PowerShell ni necesitar permisos de administrador. Si la organización bloquea expresamente la instalación o ejecución de Node/npm, consulta con IT. Si estás en CMD, también puedes utilizar npx @modelcontextprotocol/inspector.
 
 Si npm falla por certificados, usa el registro y la configuración de confianza aprobados por tu organización; la variable PIP_TRUSTED_HOST solo afecta a pip.
 

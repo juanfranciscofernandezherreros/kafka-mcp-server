@@ -7,7 +7,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-from mcp.server.fastmcp import FastMCP
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("kafka-rest-mcp")
@@ -76,12 +76,6 @@ def fetch_topics(url, ignore_ssl=False):
     return sorted(topics)
 
 
-mcp = FastMCP("Kafka REST MCP (read-only)",
-              host=os.getenv("MCP_HOST", "127.0.0.1"),
-              port=int(os.getenv("MCP_PORT", "8888")))
-
-
-@mcp.tool()
 def kafka_list_topics() -> str:
     """List every topic returned by the configured Kafka REST Proxy. Read-only."""
     try:
@@ -101,5 +95,115 @@ def kafka_list_topics() -> str:
     return json.dumps({"status": "error", "message": error}, ensure_ascii=False)
 
 
+# Minimal stateless MCP Streamable HTTP transport (JSON response mode).
+# No pip packages are needed for this read-only endpoint.
+PROTOCOL = "2025-03-26"
+TOOL = {
+    "name": "kafka_list_topics",
+    "description": "List all topics visible through the configured Kafka REST Proxy.",
+    "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    "annotations": {"readOnlyHint": True, "destructiveHint": False},
+}
+
+
+class MCPHandler(BaseHTTPRequestHandler):
+    def reply(self, status, payload=None):
+        data = b"" if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        if payload is not None:
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if data:
+            self.wfile.write(data)
+
+    def valid_endpoint(self):
+        if self.path != "/mcp":
+            self.reply(404)
+            return False
+        # Reject browser origins and hosts outside the loopback deployment.
+        port = self.server.server_port
+        if self.headers.get("Host", "").lower() not in {
+            f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}",
+        }:
+            self.reply(403)
+            return False
+        browser_origin = self.headers.get("Origin")
+        if browser_origin and browser_origin not in {
+            f"http://localhost:{port}", f"http://127.0.0.1:{port}",
+            f"http://[::1]:{port}",
+        }:
+            self.reply(403)
+            return False
+        return True
+
+    def do_GET(self):
+        if self.valid_endpoint():
+            self.reply(405)  # Server-initiated SSE is not supported or required.
+
+    def do_DELETE(self):
+        if self.valid_endpoint():
+            self.reply(405)  # No server-managed sessions.
+
+    def do_POST(self):
+        if not self.valid_endpoint():
+            return
+        if self.headers.get_content_type() != "application/json":
+            self.reply(415)
+            return
+        version = self.headers.get("MCP-Protocol-Version")
+        if version and version != PROTOCOL:
+            self.reply(400)
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 1024 * 1024:
+                self.reply(400)
+                return
+            request = json.loads(self.rfile.read(size))
+        except (ValueError, UnicodeError):
+            self.reply(400, {"jsonrpc": "2.0", "id": None,
+                             "error": {"code": -32700, "message": "Parse error"}})
+            return
+        if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
+            self.reply(400, {"jsonrpc": "2.0", "id": None,
+                             "error": {"code": -32600, "message": "Invalid request"}})
+            return
+        if "id" not in request:
+            self.reply(202)
+            return
+        method = request.get("method")
+        params = request.get("params", {})
+        result = None
+        error = None
+        if method == "initialize":
+            result = {"protocolVersion": PROTOCOL, "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "kafka-rest-mcp", "version": "1.0.0"}}
+        elif method == "ping":
+            result = {}
+        elif method == "tools/list":
+            result = {"tools": [TOOL]}
+        elif method == "tools/call":
+            if not isinstance(params, dict) or params.get("name") != TOOL["name"]:
+                error = {"code": -32602, "message": "Unknown tool"}
+            elif params.get("arguments", {}) != {}:
+                error = {"code": -32602, "message": "This tool takes no arguments"}
+            else:
+                value = kafka_list_topics()
+                result = {"content": [{"type": "text", "text": value}],
+                          "isError": json.loads(value).get("status") != "success"}
+        else:
+            error = {"code": -32601, "message": "Method not found"}
+        response = {"jsonrpc": "2.0", "id": request["id"]}
+        if error is not None:
+            response["error"] = error
+        else:
+            response["result"] = result
+        self.reply(200, response)
+
+
 if __name__ == "__main__":
-    mcp.run(transport="streamable-http")
+    host = os.getenv("MCP_HOST", "127.0.0.1")
+    port = int(os.getenv("MCP_PORT", "8888"))
+    logger.info("MCP listening on http://%s:%s/mcp (no pip dependencies)", host, port)
+    ThreadingHTTPServer((host, port), MCPHandler).serve_forever()

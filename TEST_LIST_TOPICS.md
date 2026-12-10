@@ -42,6 +42,22 @@ Si Docker falla al descargar la imagen base por SSL, usa una imagen Python 3.11 
 
 ## 3. Listar todos los topics
 
+### 3.1. Comprobar la configuración SSL antes de consultar Kafka
+
+La configuración original indicaba `ignore.ssl=true`. Si tu organización autoriza expresamente esa excepción y no puedes instalar certificados, establece `KAFKA_REST_IGNORE_SSL=true` en `.env` y ejecuta estos comandos en PowerShell para asegurar que llega al contenedor:
+
+```powershell
+$env:KAFKA_REST_IGNORE_SSL="true"
+docker-compose -p kafka-rest -f docker-compose.rest.yml up -d --force-recreate
+docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp printenv KAFKA_REST_IGNORE_SSL
+```
+
+La última línea debe devolver `true`. La variable de PowerShell prevalece sobre `.env`. No basta con reiniciar el contenedor tras cambiar `.env`; hay que recrearlo. En CMD, sustituye la primera línea por `set "KAFKA_REST_IGNORE_SSL=true"`. No hay que reconstruir imágenes ni instalar paquetes.
+
+La excepción reduce la seguridad TLS y solo afecta a la verificación del certificado del REST Proxy. No resuelve errores de negociación TLS, mTLS ni permisos. Si no está autorizada, utiliza una CA o un proxy aprobado.
+
+### 3.2. Comprobar MCP sin llamar al Kafka corporativo
+
 Ejecuta estos dos comandos directamente en PowerShell o CMD. No copies archivos, no uses tuberías, no necesitas instalar nada. El script ya está montado en /app/list_rest_topics.py.
 
 Primero comprueba que MCP funciona sin llamar al Kafka corporativo:
@@ -56,7 +72,9 @@ Resultado esperado:
 PASS: MCP is running; kafka_list_topics is available
 ```
 
-Si funciona, solicita todos los topics reales:
+### 3.3. Consultar todos los topics reales
+
+Si la comprobación anterior funciona, ejecuta:
 
 ```powershell
 docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp python /app/list_rest_topics.py
@@ -91,7 +109,7 @@ docker-compose -p kafka-rest -f docker-compose.rest.yml logs --tail=100 kafka-mc
 | DNS / timeout | Comprueba la VPN, DNS y acceso desde Docker Desktop. |
 | Unexpected topics response | El endpoint no devuelve el JSON esperado del REST Proxy. |
 
-Si --tools-only funciona y el listado falla, MCP está arrancado y el problema está en la consulta al REST Proxy o su respuesta. Conserva el error exacto (sin credenciales ni datos sensibles).
+Si --tools-only funciona y el listado falla, MCP está arrancado y el problema está en la consulta al REST Proxy o su respuesta. Si persiste el error SSL incluso cuando `printenv` devuelve `true`, conserva el error exacto (sin credenciales ni datos sensibles) y los logs: puede tratarse de un problema de negociación TLS, mTLS o del proxy de red y no de la validación del certificado.
 
 ## 5. Detener
 

@@ -31,11 +31,14 @@ def origin(url):
 def fetch_topics(url, ignore_ssl=False):
     """GET only: support REST Proxy v2 arrays and v3 paginated topic objects."""
     base_origin = origin(url)
-    context = ssl.create_default_context()
     if ignore_ssl:
+        # Explicit opt-in; do not load a CA store that may not be available.
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
         logger.warning("TLS certificate verification disabled for REST Proxy")
+    else:
+        context = ssl.create_default_context()
     opener = build_opener(NoRedirect(), HTTPSHandler(context=context))
     seen = set()
     topics = set()
@@ -90,6 +93,10 @@ def kafka_list_topics() -> str:
         error = f"REST Proxy HTTP {exc.code}: {exc.reason}"
     except URLError as exc:
         error = f"REST Proxy connection error: {exc.reason}"
+        if isinstance(exc.reason, ssl.SSLCertVerificationError):
+            error += ("; TLS certificate verification failed. Check the trusted CA "
+                      "or the explicitly authorized KAFKA_REST_IGNORE_SSL setting "
+                      "inside the running container.")
     except (ValueError, OSError) as exc:
         error = str(exc)
     return json.dumps({"status": "error", "message": error}, ensure_ascii=False)
@@ -205,5 +212,7 @@ class MCPHandler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     host = os.getenv("MCP_HOST", "127.0.0.1")
     port = int(os.getenv("MCP_PORT", "8888"))
+    logger.info("REST Proxy KAFKA_REST_IGNORE_SSL=%s",
+                os.getenv("KAFKA_REST_IGNORE_SSL", "false"))
     logger.info("MCP listening on http://%s:%s/mcp (no pip dependencies)", host, port)
     ThreadingHTTPServer((host, port), MCPHandler).serve_forever()

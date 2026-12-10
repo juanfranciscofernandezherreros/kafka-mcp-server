@@ -8,6 +8,7 @@ services:
     volumes:
       - ./rest_server.py:/app/rest_server.py:ro
       - ./scripts/list_rest_topics.py:/app/list_rest_topics.py:ro
+      - ./scripts/test_rest_compat.py:/app/scripts/test_rest_compat.py:ro
     ports:
       - "127.0.0.1:8888:8888"
     environment:

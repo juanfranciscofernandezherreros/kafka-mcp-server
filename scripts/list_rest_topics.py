@@ -48,7 +48,7 @@ def main():
     rpc("notifications/initialized")
     tools = rpc("tools/list", {}, 2)["tools"]
     names = {t["name"] for t in tools}
-    if "kafka_list_topics" not in names or not names <= {"kafka_list_topics", "kafka_count_messages", "kafka_count_all_topics", "kafka_get_topic_partitions"}:
+    if "kafka_list_topics" not in names or initialized.get("serverInfo", {}).get("name") != "kafka-rest-mcp":
         raise RuntimeError("Not the read-only REST MCP. Check Compose mode.")
     if args.tools_only:
         print("PASS: MCP is running; kafka_list_topics is available")

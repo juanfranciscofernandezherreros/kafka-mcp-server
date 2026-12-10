@@ -21,6 +21,14 @@ set "KAFKA_REST_IGNORE_SSL=false"
 set "SSL_OVERRIDE=false"
 
 :args_ok
+echo ============================================================
+echo Kafka MCP - Windows Java versus Docker comparison v3
+echo ============================================================
+echo [JAVA FIRST] Comparing devtools-kafka HTTP client before Docker...
+call :compare_java
+set "JAVA_RESULT=%ERRORLEVEL%"
+echo [JAVA FIRST] Exit code: %JAVA_RESULT%
+echo.
 set "STEP=Checking Docker Desktop"
 docker info >nul 2>&1
 if errorlevel 1 goto failed
@@ -81,6 +89,7 @@ echo [5/5] Listing all visible topics...
 if errorlevel 1 goto list_failed
 echo.
 echo SUCCESS: Topic listing completed. REST MCP remains running.
+echo COMPARISON: Java exit=%JAVA_RESULT%, MCP exit=0
 popd
 exit /b 0
 
@@ -88,20 +97,25 @@ exit /b 0
 echo.
 echo [DIAGNOSTIC] Listing failed. Checking effective Python TLS and proxy settings...
 %REST% exec -T kafka-mcp python -c "import os,ssl,urllib.request; print('Python TLS:',ssl.OPENSSL_VERSION); print('SSL ignore:',os.getenv('KAFKA_REST_IGNORE_SSL','false')); print('Proxy mode:',os.getenv('KAFKA_REST_PROXY_MODE','environment')); print('HTTPS proxy configured:',bool(urllib.request.getproxies().get('https')))"
-echo [DIAGNOSTIC] Comparing with devtools-kafka JDK HTTP client on Windows...
-set "JAVA_EXE=java.exe"
-if defined JAVA_HOME if exist "%JAVA_HOME%\bin\java.exe" set "JAVA_EXE=%JAVA_HOME%\bin\java.exe"
-"%JAVA_EXE%" -version >nul 2>&1
-if errorlevel 1 goto java_missing
-%REST% exec -T kafka-mcp python -c "import os; print(os.environ['KAFKA_REST_TOPICS_URL']); print(os.getenv('KAFKA_REST_IGNORE_SSL','false').strip().lower())" | "%JAVA_EXE%" "%~dp0scripts\DevtoolsKafkaProbe.java"
-if errorlevel 1 goto failed
-echo [DIAGNOSTIC] Java reached HTTP 200 on Windows but MCP failed in Docker.
-echo [DIAGNOSTIC] Compare Docker network, proxy and TLS configuration with Windows.
+echo COMPARISON: Java exit=%JAVA_RESULT%, MCP exit=1
+if "%JAVA_RESULT%"=="0" echo Java reached HTTP 200 on Windows; Docker MCP failed.
 goto failed
 
+:compare_java
+set "JAVA_EXE=java.exe"
+if defined JAVA_HOME if exist "%JAVA_HOME%\bin\java.exe" set "JAVA_EXE=%JAVA_HOME%\bin\java.exe"
+"%JAVA_EXE%" -version
+if errorlevel 1 goto java_missing
+if not exist "%~dp0scripts\DevtoolsKafkaProbe.java" (
+    echo WINDOWS JAVA: Probe source missing. Run git pull.
+    exit /b 3
+)
+"%JAVA_EXE%" "%~dp0scripts\DevtoolsKafkaProbe.java" "%~dp0.env"
+exit /b %ERRORLEVEL%
+
 :java_missing
-echo [DIAGNOSTIC] Java unavailable; optional comparison skipped. No installation required.
-goto failed
+echo WINDOWS JAVA: Java unavailable. Comparison not executed; no installation attempted.
+exit /b 3
 
 :usage
 echo Usage: listar_topics.bat [--ignore-ssl ^| --verify-ssl]
@@ -112,6 +126,7 @@ exit /b 2
 :failed
 echo.
 echo ERROR: %STEP%
+if defined JAVA_RESULT echo WINDOWS JAVA comparison exit=%JAVA_RESULT%
 echo See TEST_LIST_TOPICS.md for SSL, image and connection diagnostics.
 if defined REST %REST% logs --tail=50 kafka-mcp
 popd

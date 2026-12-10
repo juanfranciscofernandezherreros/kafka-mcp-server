@@ -56,7 +56,47 @@ PIP_TRUSTED_HOST="pypi.org files.pythonhosted.org" docker compose build --no-cac
 docker compose up -d
 ```
 
-Alternatively put `PIP_TRUSTED_HOST="pypi.org files.pythonhosted.org"` in your local Compose .env file. This weakens package download security and should not be used by default. It does not fix certificate errors while Docker pulls base images from a registry; those must be addressed in Docker's registry/proxy configuration.
+### Windows (PowerShell or CMD)
+
+Run these commands from the repository directory if pip fails with an SSL certificate verification error. Use this workaround only if your organization's security policy explicitly permits it.
+
+**PowerShell:**
+
+```powershell
+git pull
+$env:PIP_TRUSTED_HOST="pypi.org files.pythonhosted.org"
+docker-compose build --no-cache kafka-mcp
+docker-compose up -d
+```
+
+**Command Prompt (CMD):**
+
+```cmd
+git pull
+set "PIP_TRUSTED_HOST=pypi.org files.pythonhosted.org"
+docker-compose build --no-cache kafka-mcp
+docker-compose up -d
+```
+
+For Docker Compose v2, replace `docker-compose` with `docker compose` in these commands.
+
+### Persistent local configuration (optional)
+
+Create a plain text file named exactly `.env` (not `.env.txt`) next to `docker-compose.yml`:
+
+```dotenv
+PIP_TRUSTED_HOST="pypi.org files.pythonhosted.org"
+```
+
+Then rebuild and start from either Windows shell:
+
+```bash
+docker-compose up -d --build
+```
+
+If necessary, force a fresh build with `docker-compose build --no-cache kafka-mcp` followed by `docker-compose up -d`.
+
+This opt-in setting disables pip certificate verification for the specified hosts and weakens package download security. Prefer an approved package mirror or properly configured trust store. Do not commit the local .env file. If pip uses a different corporate package index, consult your IT team. This workaround does not fix SSL errors while Docker pulls base images from a registry; those must be addressed in Docker's registry/proxy configuration. Kafka and MCP remain local PLAINTEXT/HTTP services and do not require certificates.
 
 After upgrading from an earlier version, run:
 

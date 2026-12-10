@@ -5,6 +5,8 @@ Kafka MCP Server - A Model Context Protocol server for Kafka operations using Fa
 
 import json
 import logging
+import os
+from pathlib import Path
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -18,6 +20,8 @@ from kafka_utils import (
     KAFKA_TROUBLESHOOTING_GUIDE,
     KafkaManager,
 )
+
+from kafka_search import search_messages
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -35,7 +39,8 @@ class KafkaContext:
 @asynccontextmanager
 async def kafka_lifespan(server: FastMCP) -> AsyncIterator[KafkaContext]:
     """Manage Kafka connections lifecycle"""
-    context = KafkaContext()
+    config_file = os.environ.get("KAFKA_CONFIG_FILE")
+    context = KafkaContext(KafkaManager(config_file) if config_file else None)
     try:
         yield context
     finally:
@@ -44,16 +49,26 @@ async def kafka_lifespan(server: FastMCP) -> AsyncIterator[KafkaContext]:
 
 
 # Initialize the MCP server
-mcp = FastMCP("Kafka MCP Server", lifespan=kafka_lifespan)
+mcp = FastMCP(
+    "Kafka MCP Server", lifespan=kafka_lifespan,
+    host=os.environ.get("MCP_HOST", "127.0.0.1"),
+    port=int(os.environ.get("MCP_PORT", "8000")),
+)
 
 
 @mcp.tool()
 def kafka_initialize_connection(config_file: str, ctx: Context) -> str:
     """Connect to Kafka using a properties file"""
     try:
+        fixed_config = os.environ.get("KAFKA_CONFIG_FILE")
+        if fixed_config and Path(config_file).resolve() != Path(fixed_config).resolve():
+            return "Error: this deployment uses a fixed Kafka configuration."
         kafka_manager = KafkaManager(config_file)
-        # Store in the lifespan context
-        ctx.request_context.lifespan_context.kafka_manager = kafka_manager
+        kafka_manager.list_topics()  # Validate the connection before replacing it.
+        context = ctx.request_context.lifespan_context
+        if context.kafka_manager:
+            context.kafka_manager.close()
+        context.kafka_manager = kafka_manager
         return f"Successfully connected to Kafka using config file: {config_file}"
     except Exception as e:
         return f"Failed to connect to Kafka: {str(e)}"
@@ -153,6 +168,40 @@ def kafka_send_message(
         return f"Error sending message: {str(e)}"
 
 
+@mcp.tool()
+def kafka_search_messages(
+    topic: str,
+    ctx: Context,
+    key: Optional[str] = None,
+    text: Optional[str] = None,
+    field: Optional[str] = None,
+    value: Optional[str] = None,
+    header: Optional[str] = None,
+    header_value: Optional[str] = None,
+    lookback_minutes: int = 60,
+    max_messages: int = 10000,
+    limit: int = 10,
+    partition: Optional[int] = None,
+    offset: Optional[int] = None,
+) -> str:
+    """Search retained Kafka records by key, text, dotted JSON field, header,
+    or exact partition/offset. Filters combine with AND. Without filters,
+    read records from the time window (not necessarily newest first).
+    No consumer group offsets are committed. A partial scan is reported.
+    """
+    manager = ctx.request_context.lifespan_context.kafka_manager
+    if not manager:
+        return "Error: Not connected to Kafka."
+    try:
+        result = search_messages(
+            manager.config, topic, key, text, field, value, header,
+            header_value, lookback_minutes, max_messages, limit, partition, offset,
+        )
+        return json.dumps(result, ensure_ascii=False)
+    except Exception as e:
+        return json.dumps({"status": "error", "message": str(e)})
+
+
 @mcp.resource("kafka://topics")
 def get_all_topics() -> str:
     """Provide all Kafka topics as a resource"""
@@ -204,4 +253,4 @@ def kafka_performance_tuning() -> str:
 
 if __name__ == "__main__":
     # Run the server
-    mcp.run()
+    mcp.run(transport=os.environ.get("MCP_TRANSPORT", "stdio"))

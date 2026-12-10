@@ -4,13 +4,15 @@ import logging
 import os
 import ssl
 from urllib.error import HTTPError, URLError
-from urllib.parse import urljoin, urlsplit
-from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("kafka-rest-mcp")
+# Same media types as devtools-kafka KafkaRestProxyClientService.listTopics.
+ACCEPT_HEADER = "application/vnd.kafka.v2+json, application/vnd.kafka+json, application/json"
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -28,9 +30,22 @@ def origin(url):
             (443 if parsed.scheme == "https" else 80))
 
 
-def fetch_topics(url, ignore_ssl=False):
-    """GET only: support REST Proxy v2 arrays and v3 paginated topic objects."""
+def topics_endpoint(url):
+    """Accept the REST Proxy base URL or the complete /topics endpoint."""
+    origin(url)
+    parsed = urlsplit(url)
+    path = parsed.path.rstrip("/")
+    if not path.endswith("/topics"):
+        path += "/topics"
+    return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, ""))
+
+
+def fetch_topics(url, ignore_ssl=False, proxy_mode="environment"):
+    """GET with devtools-kafka media types and explicit TLS policy."""
+    url = topics_endpoint(url)
     base_origin = origin(url)
+    if proxy_mode not in ("environment", "direct"):
+        raise ValueError("KAFKA_REST_PROXY_MODE must be environment or direct")
     if ignore_ssl:
         # Explicit opt-in; do not load a CA store that may not be available.
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -39,7 +54,12 @@ def fetch_topics(url, ignore_ssl=False):
         logger.warning("TLS certificate verification disabled for REST Proxy")
     else:
         context = ssl.create_default_context()
-    opener = build_opener(NoRedirect(), HTTPSHandler(context=context))
+    # Java's HttpClient uses its default ProxySelector; Python normally honors
+    # environment proxy settings. Allow explicit direct routing when approved.
+    proxy = ProxyHandler({}) if proxy_mode == "direct" else ProxyHandler()
+    opener = build_opener(proxy, NoRedirect(), HTTPSHandler(context=context))
+    logger.info("REST topics request: GET /topics; TLS verify=%s; proxy mode=%s",
+                not ignore_ssl, proxy_mode)
     seen = set()
     topics = set()
     current = url
@@ -50,9 +70,11 @@ def fetch_topics(url, ignore_ssl=False):
             raise ValueError("Pagination changed origin; refusing request")
         seen.add(current)
         req = Request(current, headers={
-            "Accept": "application/vnd.kafka.v2+json, application/json"
+            "Accept": ACCEPT_HEADER
         }, method="GET")
         with opener.open(req, timeout=30) as response:
+            if response.status != 200:
+                raise ValueError(f"REST Proxy HTTP {response.status}: expected 200")
             raw = response.read(16 * 1024 * 1024 + 1)
         if len(raw) > 16 * 1024 * 1024:
             raise ValueError("Topics response exceeds 16 MiB")
@@ -86,7 +108,8 @@ def kafka_list_topics() -> str:
         flag = os.getenv("KAFKA_REST_IGNORE_SSL", "false").strip().lower()
         if flag not in ("true", "false"):
             raise ValueError("KAFKA_REST_IGNORE_SSL must be true or false")
-        topics = fetch_topics(url, ignore_ssl=flag == "true")
+        proxy_mode = os.getenv("KAFKA_REST_PROXY_MODE", "environment").strip().lower()
+        topics = fetch_topics(url, ignore_ssl=flag == "true", proxy_mode=proxy_mode)
         return json.dumps({"status": "success", "count": len(topics), "topics": topics},
                           ensure_ascii=False)
     except HTTPError as exc:
@@ -214,5 +237,7 @@ if __name__ == "__main__":
     port = int(os.getenv("MCP_PORT", "8888"))
     logger.info("REST Proxy KAFKA_REST_IGNORE_SSL=%s",
                 os.getenv("KAFKA_REST_IGNORE_SSL", "false"))
+    logger.info("REST Proxy KAFKA_REST_PROXY_MODE=%s",
+                os.getenv("KAFKA_REST_PROXY_MODE", "environment"))
     logger.info("MCP listening on http://%s:%s/mcp (no pip dependencies)", host, port)
     ThreadingHTTPServer((host, port), MCPHandler).serve_forever()

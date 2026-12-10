@@ -78,11 +78,30 @@ if errorlevel 1 goto failed
 set "STEP=Listing corporate Kafka topics through MCP"
 echo [5/5] Listing all visible topics...
 %REST% exec -T kafka-mcp python /app/list_rest_topics.py
-if errorlevel 1 goto failed
+if errorlevel 1 goto list_failed
 echo.
 echo SUCCESS: Topic listing completed. REST MCP remains running.
 popd
 exit /b 0
+
+:list_failed
+echo.
+echo [DIAGNOSTIC] Listing failed. Checking effective Python TLS and proxy settings...
+%REST% exec -T kafka-mcp python -c "import os,ssl,urllib.request; print('Python TLS:',ssl.OPENSSL_VERSION); print('SSL ignore:',os.getenv('KAFKA_REST_IGNORE_SSL','false')); print('Proxy mode:',os.getenv('KAFKA_REST_PROXY_MODE','environment')); print('HTTPS proxy configured:',bool(urllib.request.getproxies().get('https')))"
+echo [DIAGNOSTIC] Comparing with devtools-kafka JDK HTTP client on Windows...
+set "JAVA_EXE=java.exe"
+if defined JAVA_HOME if exist "%JAVA_HOME%\bin\java.exe" set "JAVA_EXE=%JAVA_HOME%\bin\java.exe"
+"%JAVA_EXE%" -version >nul 2>&1
+if errorlevel 1 goto java_missing
+%REST% exec -T kafka-mcp python -c "import os; print(os.environ['KAFKA_REST_TOPICS_URL']); print(os.getenv('KAFKA_REST_IGNORE_SSL','false').strip().lower())" | "%JAVA_EXE%" "%~dp0scripts\DevtoolsKafkaProbe.java"
+if errorlevel 1 goto failed
+echo [DIAGNOSTIC] Java reached HTTP 200 on Windows but MCP failed in Docker.
+echo [DIAGNOSTIC] Compare Docker network, proxy and TLS configuration with Windows.
+goto failed
+
+:java_missing
+echo [DIAGNOSTIC] Java unavailable; optional comparison skipped. No installation required.
+goto failed
 
 :usage
 echo Usage: listar_topics.bat [--ignore-ssl ^| --verify-ssl]

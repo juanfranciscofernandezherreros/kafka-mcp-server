@@ -154,6 +154,10 @@ Filters combine with AND. The default lookback is 60 minutes (1–10080 allowed)
 
 Searches use a separate manually assigned consumer with no consumer group or automatic offset commits. They stop at the snapshot of partition end offsets, a scan/result limit or the 15-second polling budget (Kafka metadata/network requests may take additional time). If `complete` is false, `stop_reason` indicates a partial scan; zero matches is not proof of absence. Kafka has no arbitrary payload index, so searches are bounded scans, not database queries. Only retained messages can be found.
 
+## Corporate Kafka REST Proxy (read-only)
+
+To list topics from a corporate REST Proxy instead of the local broker, configure the endpoint in your ignored local .env file and follow [TEST_LIST_TOPICS.md](TEST_LIST_TOPICS.md). Start the separate REST Compose project; it exposes only kafka_list_topics and does not start a local Kafka broker.
+
 ## Smoke test
 
 See [TESTING.md](TESTING.md) for the complete Windows PowerShell/CMD validation guide, expected results, manual MCP Inspector tests and troubleshooting.

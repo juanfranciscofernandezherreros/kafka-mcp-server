@@ -196,3 +196,5 @@ cython_debug/
 
 # Local topic listing may contain internal names
 /topics.txt
+/exports/*
+!/exports/.gitkeep

@@ -6,3 +6,4 @@
 !kafka_search.py
 !kafka.docker.properties
 !rest_server.py
+!rest_features.py

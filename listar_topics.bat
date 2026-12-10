@@ -95,12 +95,20 @@ if errorlevel 1 goto failed
 
 :list_topics
 set "STEP=Listing corporate Kafka topics through MCP"
-echo [5/5] Listing all visible topics...
+echo [5/5] Running requested MCP operation...
+if defined KAFKA_MCP_ACTION goto interactive_action
 if defined COUNT_ARG echo Counting estimated messages for every topic...
 %REST% exec -T kafka-mcp python /app/list_rest_topics.py %COUNT_ARG%
 if errorlevel 1 goto list_failed
+goto operation_ok
+
+:interactive_action
+%REST% exec kafka-mcp python /app/kafka_menu.py "%KAFKA_MCP_ACTION%"
+if errorlevel 1 goto list_failed
+
+:operation_ok
 echo.
-echo SUCCESS: Topic listing completed. REST MCP remains running.
+echo SUCCESS: MCP operation completed. REST MCP remains running.
 echo COMPARISON: Java exit=%JAVA_RESULT%, MCP exit=0
 popd
 exit /b 0

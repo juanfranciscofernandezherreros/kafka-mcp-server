@@ -7,6 +7,9 @@ services:
     command: ["python", "/app/rest_server.py"]
     volumes:
       - ./rest_server.py:/app/rest_server.py:ro
+      - ./rest_features.py:/app/rest_features.py:ro
+      - ./scripts/kafka_menu.py:/app/kafka_menu.py:ro
+      - ./exports:/app/exports
       - ./scripts/list_rest_topics.py:/app/list_rest_topics.py:ro
       - ./scripts/test_rest_compat.py:/app/scripts/test_rest_compat.py:ro
     ports:
@@ -19,6 +22,10 @@ services:
       KAFKA_REST_TOPICS_URL: ${KAFKA_REST_TOPICS_URL:?Set KAFKA_REST_TOPICS_URL in your local .env}
       KAFKA_REST_IGNORE_SSL: ${KAFKA_REST_IGNORE_SSL:-false}
       KAFKA_REST_PROXY_MODE: ${KAFKA_REST_PROXY_MODE:-environment}
+      KAFKA_SCHEMA_REGISTRY_URL: ${KAFKA_SCHEMA_REGISTRY_URL:-}
+      KAFKA_ADMIN_CLUSTER_URL: ${KAFKA_ADMIN_CLUSTER_URL:-}
+      KAFKA_ENABLE_WRITE: ${KAFKA_ENABLE_WRITE:-false}
+      KAFKA_WRITE_TOPICS: ${KAFKA_WRITE_TOPICS:-}
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8888), timeout=3).close()"]
       interval: 10s

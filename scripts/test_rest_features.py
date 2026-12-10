@@ -134,6 +134,33 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(data["record_count"], 2)
         self.assertIn("topic,partition,offset", data["export"])
 
+    def test_global_search_continues_after_topic_error(self):
+        with patch.object(rest_server, "fetch_topics", return_value=["broken", "orders"]):
+            first = self.call("kafka_search_all_topics", mode="key", query="match",
+                              max_topics=1)
+            self.assertEqual(first["status"], "partial")
+            self.assertEqual(first["topics"][0]["status"], "error")
+            self.assertEqual(first["next_after_topic"], "broken")
+            second = self.call("kafka_search_all_topics", mode="key", query="match",
+                               after_topic=first["next_after_topic"], max_topics=1)
+        self.assertEqual(second["topics"][0]["topic"], "orders")
+        self.assertEqual(second["match_count"], 1)
+        self.assertEqual(second["topics"][0]["records"][0]["offset"], 2)
+        self.assertIsNone(second["next_after_topic"])
+
+    def test_global_search_prefix_and_field(self):
+        with patch.object(rest_server, "fetch_topics", return_value=["broken", "orders"]):
+            result = self.call("kafka_search_all_topics", mode="field", field="id",
+                               query=2, topic_prefix="ord")
+        self.assertEqual(result["selected_topics"], 1)
+        self.assertEqual(result["match_count"], 1)
+        self.assertTrue(result["complete"])
+
+    def test_global_search_invalid_filter_no_network(self):
+        result = self.call("kafka_search_all_topics", mode="field", query=1)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(self.server.calls, [])
+
     def test_reject_invalid_arguments(self):
         data = self.call("kafka_get_latest_messages", topic="orders", limit=101)
         self.assertEqual(data["status"], "error")

@@ -35,8 +35,9 @@ def build_tools(core):
             raise TimeoutError("Operation time budget exceeded")
         headers = {"Accept": accept or core.ACCEPT_HEADER}
         raw = None
-        if body is not None:
+        if method in ("POST", "DELETE"):
             headers["Content-Type"] = content_type
+        if body is not None:
             raw = json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
         with opener.open(Request(url, data=raw, headers=headers, method=method), timeout=timeout) as response:
             data = response.read(8 * 1024 * 1024 + 1)
@@ -112,6 +113,7 @@ def build_tools(core):
         cleanup_error = None
         created = False
         records, scanned, empty = [], 0, 0
+        returned_bytes = 0
         reached = {p for p in starts if starts[p] >= ends[p]}
         reason = "offset_range_end"
         error = None
@@ -176,13 +178,15 @@ def build_tools(core):
                     if scanned > 10000:
                         reason = "scan_limit"
                         break
-                    if predicate:
-                        matched = predicate(row)
-                        if matched is None:
-                            missing_timestamp = True
-                        elif matched:
-                            records.append(row)
-                    else:
+                    matched = predicate(row) if predicate else True
+                    if matched is None:
+                        missing_timestamp = True
+                    elif matched:
+                        size = len(json.dumps(row, ensure_ascii=False).encode("utf-8"))
+                        if returned_bytes + size > 4 * 1024 * 1024:
+                            reason = "response_size_limit"
+                            break
+                        returned_bytes += size
                         records.append(row)
                     if mode == "latest" and len(records) > limit:
                         # Keep newest candidates by timestamp if present, otherwise
@@ -192,7 +196,7 @@ def build_tools(core):
                     elif mode != "latest" and len(records) >= limit:
                         reason = "result_limit"
                         break
-                if reason in ("scan_limit", "result_limit"):
+                if reason in ("scan_limit", "result_limit", "response_size_limit"):
                     break
             if mode == "latest":
                 records.sort(key=record_order, reverse=True)
@@ -204,7 +208,7 @@ def build_tools(core):
                     request(opener, consumer, "DELETE", deadline=time.monotonic() + 8)
                 except (ValueError, OSError) as exc:
                     cleanup_error = core.describe_error(exc)
-        complete = len(reached) == len(starts) and not error and not missing_timestamp and reason != "scan_limit"
+        complete = len(reached) == len(starts) and not error and not missing_timestamp and reason not in ("scan_limit", "response_size_limit")
         result = {"status": "error" if error and not records else
                   "partial" if error or cleanup_error or missing_timestamp or not complete else "success",
                   "topic": topic, "records": records, "scanned": scanned,
@@ -365,8 +369,11 @@ def build_tools(core):
         checked_topic(topic)
         k, _ = avro_schema(topic + "-key")
         v, _ = avro_schema(topic + "-value")
-        return {"status": "success", "topic": topic, "key": avro(k, generate=True),
-                "value": avro(v, generate=True), "note": "Basic Avro JSON subset; synthetic values"}
+        key, value = avro(k, generate=True), avro(v, generate=True)
+        avro(k, key)
+        avro(v, value)
+        return {"status": "success", "topic": topic, "key": key,
+                "value": value, "note": "Basic Avro JSON subset; synthetic values"}
 
     def validate(topic, key, value):
         checked_topic(topic)

@@ -1,14 +1,18 @@
 # Read-only REST Proxy mode. No local Kafka broker is needed.
 services:
   kafka-mcp:
-    build:
-      context: .
-      args:
-        PIP_TRUSTED_HOST: ${PIP_TRUSTED_HOST:-}
-    command: ["python", "rest_server.py"]
+    image: ${KAFKA_REST_PYTHON_IMAGE:-python:3.11-slim}
+    user: "10001:10001"
+    working_dir: /app
+    command: ["python", "/app/rest_server.py"]
+    volumes:
+      - ./rest_server.py:/app/rest_server.py:ro
+      - ./scripts/list_rest_topics.py:/app/list_rest_topics.py:ro
     ports:
       - "127.0.0.1:8888:8888"
     environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
       MCP_HOST: 0.0.0.0
       MCP_PORT: "8888"
       KAFKA_REST_TOPICS_URL: ${KAFKA_REST_TOPICS_URL:?Set KAFKA_REST_TOPICS_URL in your local .env}

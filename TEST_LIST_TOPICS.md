@@ -17,7 +17,13 @@ KAFKA_REST_TOPICS_URL=https://TU-REST-PROXY-CORPORATIVO/topics
 KAFKA_REST_IGNORE_SSL=false
 ```
 
-Usa tu dirección real, incluido /topics. No publiques .env en Git. No necesitas Schema Registry para esta operación. Arranca Docker Desktop y conéctate a la red corporativa o VPN autorizada.
+Usa la misma URL que funciona en devtools-kafka; puedes indicar la base o la URL terminada en /topics (se añade automáticamente si falta). No publiques .env en Git. No necesitas Schema Registry para esta operación. Arranca Docker Desktop y conéctate a la red corporativa o VPN autorizada.
+
+## Compatibilidad con devtools-kafka
+
+La llamada de listado se ha adaptado a partir de [KafkaRestProxyClientService.java](https://github.com/juanfranciscofernandezherreros/devtools-kafka/blob/HEAD/source/src/main/java/com/devkafka/client/KafkaRestProxyClientService.java) y [HttpClientFactory.java](https://github.com/juanfranciscofernandezherreros/devtools-kafka/blob/HEAD/source/src/main/java/com/devkafka/client/HttpClientFactory.java): GET /topics, Accept: application/vnd.kafka.v2+json, application/vnd.kafka+json, application/json, respuesta HTTP 200 y array JSON de nombres. Se mantiene la opción SSL explícita del BAT (equivalente a permitir certificados no confiables en el cliente Java) y la compatibilidad adicional con paginación v3. No se añade Java ni dependencias. El cliente Python utiliza HTTP/1.1; no es una copia del transporte Java ni de su almacén de certificados.
+
+Por defecto se respetan los proxies del entorno del contenedor (`KAFKA_REST_PROXY_MODE=environment`). Si devtools-kafka funciona mediante conexión directa y tu organización autoriza esa ruta, puedes establecer `KAFKA_REST_PROXY_MODE=direct` en el .env. No se cambia automáticamente la ruta de red ni se prueban rutas alternativas. El BAT recrea el contenedor para aplicar los cambios. Docker puede tener DNS, proxy y confianza TLS distintos de Java en Windows.
 
 ## 2. Ejecutar todo desde PowerShell
 
@@ -98,6 +104,16 @@ docker-compose -p kafka-rest -f docker-compose.rest.yml logs --tail=100 kafka-mc
 ```
 
 Puedes sustituir docker-compose por docker compose. No publiques logs con información interna. La excepción SSL solo afecta al REST Proxy y no corrige errores de descarga de imágenes Docker.
+
+## Prueba de regresión opcional (sin red corporativa)
+
+Con el MCP arrancado por el BAT, ejecuta:
+
+```powershell
+docker-compose -p kafka-rest -f docker-compose.rest.yml exec -T kafka-mcp python /app/scripts/test_rest_compat.py
+```
+
+Comprueba el GET y la cabecera Accept, la normalización de /topics, los códigos HTTP, la paginación y la configuración del contexto SSL mediante un servidor HTTP local simulado. No consulta el Kafka corporativo ni instala paquetes.
 
 ## 5. Detener el MCP
 

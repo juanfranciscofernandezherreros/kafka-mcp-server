@@ -210,6 +210,7 @@ MENU = [
     ("Validar Avro", "kafka_validate_avro"),
     ("Publicar Avro (opt-in)", "kafka_send_avro_message"),
     ("Buscar en todos los topics", "kafka_search_all_topics"),
+    ("Diagnosticar conexiones y permisos", "kafka_diagnose_endpoints"),
 ]
 
 

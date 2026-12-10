@@ -2,6 +2,26 @@
 
 Guía única para Windows. Solo necesitas Docker Desktop, Docker Compose y PowerShell (o CMD). No se utiliza npx, npm, Node.js, MCP Inspector, pip ni Python instalado en Windows. No se modifica la política de ejecución de PowerShell.
 
+## Diagnóstico si solo funciona Topics
+
+Actualiza el repositorio y ejecuta el nuevo BAT con la configuración SSL que ya utilizas (la excepción requiere autorización):
+
+~~~powershell
+git pull
+.\diagnosticar_kafka.bat --ignore-ssl
+~~~
+
+También puedes abrir kafka_ui.bat y seleccionar Diagnóstico > Comprobar conexiones y permisos. Introduce un topic conocido o deja vacío para elegir el primer topic no interno. Se comprueban GET de topics, particiones, offsets de una partición, subjects y REST v3. No se crean consumidores, no se consumen registros ni se publica nada. Los resultados incluyen HTTP y, cuando existe, el error_code numérico de Kafka. No devuelven URLs completas ni cuerpos de error.
+
+- Schema Registry not_configured: añade KAFKA_SCHEMA_REGISTRY_URL al .env local con la URL real de devtools-kafka (schema.registry.url, incluyendo /apis/ccompat/v7/subjects). Se utiliza Accept: application/json, igual que el cliente Java.
+- REST v3 not_configured: añade KAFKA_ADMIN_CLUSTER_URL con la URL real del recurso de clúster autorizado. La prueba de descubrimiento intenta la ruta estándar en el mismo REST Proxy; si no está disponible, pide la URL al administrador. No selecciona automáticamente un clúster.
+- HTTP 401/403: revisa autenticación y permisos; no intentes saltar las restricciones.
+- HTTP 404: comprueba ruta, versión y habilitación del endpoint. 40403 durante lectura indica consumidor no encontrado; revisa afinidad de ingress. El cliente conserva cookies de sesión en cada operación.
+- HTTP 406/415/422 en lectura: comprueba formato real de serialización y formatos admitidos por el REST Proxy. No se cambia automáticamente el formato.
+- Las lecturas ahora identifican el paso create_consumer, assign_partitions, seek_offsets o read_records que falla. Para verificarlo, prueba Últimos mensajes en un topic conocido y con su formato real; el diagnóstico GET no prueba consumidores ni publicación.
+
+Comparte únicamente las filas de estado y los códigos de error (oculta nombres internos si procede). El éxito de topics no implica que el resto de rutas estén expuestas. Las correcciones requieren recrear Docker con el BAT y validar desde tu red corporativa.
+
 ## Interfaz web local
 
 Desde PowerShell, con el .env que ya funciona:
